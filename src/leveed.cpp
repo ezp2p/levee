@@ -14,6 +14,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <unistd.h>
 #include <cstring>
 
 using namespace levee;
@@ -52,7 +53,9 @@ int main(int argc, char **argv)
     Key key;
     Store store;
     std::string err;
-    if (!load_config(path, cfg, err) || !load_or_create_key(cfg.data_dir, key, err) || !ensure_certificate(cfg.data_dir, err) ||
+    Unlock unlock; /* levee.key wrapped (store.h): its secret, or a passphrase typed at the terminal */
+    if (!load_config(path, cfg, err) || !unlock_from_env(cfg.unlock_secret_file, key_wrapped(cfg.data_dir) && isatty(0), unlock, err) ||
+        !load_or_create_key(cfg.data_dir, key, err, unlock) || !ensure_certificate(cfg.data_dir, err) ||
         !store.open(cfg.data_dir, err)) {
         fprintf(stderr, "leveed: %s\n", err.c_str());
         return 1;

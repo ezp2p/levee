@@ -3,6 +3,8 @@
 #include "harness.h"
 #include "store.h"
 
+#include <sys/stat.h>
+
 using namespace levee;
 
 int main()
@@ -14,6 +16,45 @@ int main()
     Key k1, k2;
     CHECK(load_or_create_key(dir, k1, err) && load_or_create_key(dir, k2, err));
     CHECK(k1.id == k2.id && pp_id_valid(k1.id.c_str()) && !memcmp(k1.seal_pk, k2.seal_pk, 32));
+
+    /* levee.key kept wrapped: opened by its secret or passphrase, not without; the Levee the same Levee; plain again */
+    {
+        Unlock none, secret, pass, both, wrong, short_secret;
+        secret.secret = "a container secret, long enough";
+        pass.passphrase = "correct horse";
+        both.secret = secret.secret;
+        both.passphrase = pass.passphrase;
+        wrong.secret = "another secret, long enough too";
+        short_secret.secret = "too short";
+        CHECK(!rewrap_key(dir, none, short_secret, err) && err.find("16 bytes") != std::string::npos);
+        CHECK(rewrap_key(dir, none, both, err, 10)); /* scrypt's cost lowered for the test */
+        std::string id, text;
+        CHECK(key_wrapped(dir, &id) && id == k1.id);
+        CHECK(read_file(dir + "/levee.key", text) && text.find(hex(k1.seed, 32)) == std::string::npos);
+        struct stat sb;
+        CHECK(stat((dir + "/levee.key").c_str(), &sb) == 0 && (sb.st_mode & 077) == 0);
+        Key k;
+        CHECK(!load_or_create_key(dir, k, err) && err.find("wrapped") != std::string::npos);
+        CHECK(!load_or_create_key(dir, k, err, wrong) && err.find("wrong") != std::string::npos);
+        CHECK(load_or_create_key(dir, k, err, secret) && k.id == k1.id && !memcmp(k.seal_pk, k1.seal_pk, 32));
+        CHECK(load_or_create_key(dir, k, err, pass) && k.id == k1.id && !memcmp(k.seed, k1.seed, 32));
+        std::string forged = text;
+        size_t at = forged.find(k1.id);
+        forged[at + 1] = forged[at + 1] == 'a' ? 'b' : 'a';
+        CHECK(write_file(dir + "/levee.key", forged, true) && !load_or_create_key(dir, k, err, secret));
+        CHECK(write_file(dir + "/levee.key", text, true));
+        CHECK(rewrap_key(dir, pass, secret, err) && !load_or_create_key(dir, k, err, pass) && load_or_create_key(dir, k, err, secret));
+        CHECK(rewrap_key(dir, secret, none, err) && !key_wrapped(dir) && load_or_create_key(dir, k, err) && k.id == k1.id);
+        Unlock got;
+        CHECK(write_file(dir + "/secret", "from a file, long enough\n") && unlock_from_env(dir + "/secret", false, got, err) &&
+              got.secret == "from a file, long enough");
+        setenv("LEVEE_UNLOCK_SECRET", "from the environment, long", 1);
+        Unlock env;
+        CHECK(unlock_from_env("", false, env, err) && env.secret == "from the environment, long");
+        unsetenv("LEVEE_UNLOCK_SECRET");
+        CHECK(!unlock_from_env(dir + "/missing", false, got, err));
+        std::filesystem::remove(dir + "/secret");
+    }
 
     {
         Store s;

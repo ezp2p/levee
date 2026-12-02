@@ -11,6 +11,11 @@ address: levee.example.org:443
 # The Levee's key, its certificate (self-signed unless you put your own) and what it keeps.
 data_dir: /var/lib/levee
 
+# levee.key can be kept wrapped, so a copy of the data folder alone is not the Levee (leveectl key wrap). Then leveed needs
+# what unlocks it: a file holding a container secret (or LEVEE_UNLOCK_SECRET_FILE, or LEVEE_UNLOCK_SECRET), or a passphrase
+# typed when leveed starts in a terminal.
+# unlock_secret_file: /run/secrets/levee_unlock
+
 # threads: 2
 
 # Reverse proxies in front of leveed (addresses or ranges). A request from one of them is taken to come from the address

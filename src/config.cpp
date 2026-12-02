@@ -51,7 +51,7 @@ bool load_config(const std::string &path, Config &c, std::string &err)
         err = path + ": not a map of settings";
         return false;
     }
-    if (!check_keys(root, {"listen", "port", "address", "data_dir", "threads", "spool", "files", "turn", "trusted_proxies"}, "", err))
+    if (!check_keys(root, {"listen", "port", "address", "data_dir", "unlock_secret_file", "threads", "spool", "files", "turn", "trusted_proxies"}, "", err))
         return false;
     try {
         if (root["listen"])
@@ -62,6 +62,8 @@ bool load_config(const std::string &path, Config &c, std::string &err)
             c.address = root["address"].as<std::string>();
         if (root["data_dir"])
             c.data_dir = root["data_dir"].as<std::string>();
+        if (root["unlock_secret_file"])
+            c.unlock_secret_file = root["unlock_secret_file"].as<std::string>();
         if (root["threads"] && !unsigned_of(root["threads"], "threads", 64, c.threads, err))
             return false;
         if (YAML::Node s = root["spool"]) {

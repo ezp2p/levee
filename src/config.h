@@ -29,6 +29,7 @@ struct Config {
     unsigned port = 8443;    /* TCP: HTTPS, everything but calls */
     std::string address;     /* host[:port] others reach the Puddle at, through a reverse proxy or not: required */
     std::string data_dir;
+    std::string unlock_secret_file; /* a file holding the secret levee.key is wrapped for (store.h); "" for none */
     unsigned threads = 2;
     uint64_t spool_max_bytes = 1ull << 30;  /* what waits for the Puddle while it is away */
     double spool_keep_days = 30; /* then given up, and the sender and the Puddle told (spec/06, "When the Levee gives up") */

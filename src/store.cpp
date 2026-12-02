@@ -3,10 +3,16 @@
 #include "util.h"
 
 #include <openssl/crypto.h>
+#include <openssl/evp.h>
+#include <openssl/kdf.h>
 
 #include <algorithm>
 #include <cstring>
+#include <cstdlib>
 #include <dirent.h>
+#include <fcntl.h>
+#include <termios.h>
+#include <unistd.h>
 #include <filesystem>
 
 namespace fs = std::filesystem;
@@ -29,7 +35,194 @@ static bool valid_piece(const std::string &p)
     return std::all_of(p.begin(), p.end(), [](char c) { return c >= '0' && c <= '9'; });
 }
 
-bool load_or_create_key(const std::string &dir, Key &k, std::string &err)
+/* ---- the key at rest (store.h) ---- */
+
+namespace {
+
+constexpr size_t SALT = 16, WRAPPED = 12 + 32 + 16, SECRET_MIN = 16;
+
+bool secret_key(const std::string &secret, const unsigned char salt[SALT], unsigned char kw[32])
+{
+    if (secret.size() < SECRET_MIN)
+        return false;
+    EVP_PKEY_CTX *c = EVP_PKEY_CTX_new_id(EVP_PKEY_HKDF, nullptr);
+    size_t len = 32;
+    static const char info[] = "puddle-unlock-secret-v1";
+    bool ok = c && EVP_PKEY_derive_init(c) == 1 && EVP_PKEY_CTX_set_hkdf_md(c, EVP_sha256()) == 1 &&
+              EVP_PKEY_CTX_set1_hkdf_salt(c, salt, SALT) == 1 &&
+              EVP_PKEY_CTX_set1_hkdf_key(c, (const unsigned char *)secret.data(), (int)secret.size()) == 1 &&
+              EVP_PKEY_CTX_add1_hkdf_info(c, (const unsigned char *)info, (int)strlen(info)) == 1 && EVP_PKEY_derive(c, kw, &len) == 1 &&
+              len == 32;
+    EVP_PKEY_CTX_free(c);
+    return ok;
+}
+
+bool passphrase_key(const std::string &pass, const unsigned char salt[SALT], unsigned log2_n, unsigned r, unsigned p, unsigned char kw[32])
+{
+    if (pass.empty() || log2_n < 10 || log2_n > 22 || r < 1 || r > 32 || p < 1 || p > 16)
+        return false;
+    uint64_t maxmem = (uint64_t)129 * r * ((uint64_t)1 << log2_n) * p + ((uint64_t)64 << 20);
+    return EVP_PBE_scrypt(pass.data(), pass.size(), salt, SALT, (uint64_t)1 << log2_n, r, p, maxmem, kw, 32) == 1;
+}
+
+std::string aad_of(const std::string &kind, const std::string &id)
+{
+    return "levee-key-wrap-v1\n" + kind + "\n" + id;
+}
+
+bool aead(bool seal, const unsigned char kw[32], const unsigned char nonce[12], const std::string &aad, const unsigned char *in, size_t len,
+          unsigned char *out, unsigned char tag[16])
+{
+    EVP_CIPHER_CTX *c = EVP_CIPHER_CTX_new();
+    int n = 0, fin = 0;
+    bool ok = c && EVP_CipherInit_ex(c, EVP_chacha20_poly1305(), nullptr, nullptr, nullptr, seal ? 1 : 0) == 1 &&
+              EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_AEAD_SET_IVLEN, 12, nullptr) == 1 && EVP_CipherInit_ex(c, nullptr, nullptr, kw, nonce, -1) == 1 &&
+              EVP_CipherUpdate(c, nullptr, &n, (const unsigned char *)aad.data(), (int)aad.size()) == 1 &&
+              EVP_CipherUpdate(c, out, &n, in, (int)len) == 1 && (seal || EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_AEAD_SET_TAG, 16, tag) == 1) &&
+              EVP_CipherFinal_ex(c, out + n, &fin) == 1 && (!seal || EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_AEAD_GET_TAG, 16, tag) == 1);
+    EVP_CIPHER_CTX_free(c);
+    return ok;
+}
+
+/* the key a seed gives */
+bool key_of(const unsigned char seed[32], Key &k)
+{
+    memcpy(k.seed, seed, 32);
+    if (pp_ed25519_public(k.seed, k.pub) != 0 || pp_seal_key_from_seed(k.seed, PP_SEAL_INFO_LEVEE, k.seal_sk, k.seal_pk) != 0)
+        return false;
+    char id[PP_ID_LEN + 1];
+    pp_key_id_b32(PP_LABEL_LEVEE, k.pub, id);
+    k.id = id;
+    return true;
+}
+
+bool unwrap(const Json::Value &j, const Unlock &u, unsigned char seed[32], std::string &err)
+{
+    if (!j["id"].isString() || !j["wraps"].isArray()) {
+        err = "levee.key is damaged";
+        return false;
+    }
+    std::string id = j["id"].asString();
+    bool tried = false;
+    for (const Json::Value &w : j["wraps"]) {
+        unsigned char salt[SALT], wrapped[WRAPPED], kw[32];
+        if (!w.isObject() || !w["kind"].isString() || !w["salt"].isString() || !w["wrapped"].isString() ||
+            !unhex(w["salt"].asString(), salt, SALT) || !unhex(w["wrapped"].asString(), wrapped, WRAPPED))
+            continue; /* a way this doesn't know */
+        std::string kind = w["kind"].asString();
+        bool have = false;
+        if (kind == "secret" && !u.secret.empty())
+            have = secret_key(u.secret, salt, kw);
+        else if (kind == "passphrase" && !u.passphrase.empty() && w["scrypt"].isObject())
+            have = passphrase_key(u.passphrase, salt, w["scrypt"].get("log2_n", 0).asUInt(), w["scrypt"].get("r", 0).asUInt(),
+                                  w["scrypt"].get("p", 0).asUInt(), kw);
+        if (!have)
+            continue;
+        tried = true;
+        unsigned char tag[16];
+        memcpy(tag, wrapped + 12 + 32, 16);
+        bool ok = aead(false, kw, wrapped, aad_of(kind, id), wrapped + 12, 32, seed, tag);
+        OPENSSL_cleanse(kw, sizeof kw);
+        Key k;
+        if (ok && key_of(seed, k) && k.id == id) {
+            OPENSSL_cleanse(k.seed, 32);
+            OPENSSL_cleanse(k.seal_sk, 32);
+            return true;
+        }
+        OPENSSL_cleanse(seed, 32);
+    }
+    err = tried ? "levee.key could not be unlocked with what was given (a wrong passphrase or secret?)"
+                : "levee.key is wrapped: give its secret (unlock_secret_file in levee.yaml, LEVEE_UNLOCK_SECRET_FILE or "
+                  "LEVEE_UNLOCK_SECRET), or run leveed in a terminal to type its passphrase";
+    return false;
+}
+
+bool read_seed(const std::string &dir, const Unlock &u, unsigned char seed[32], std::string &err)
+{
+    std::string path = dir + "/levee.key", text;
+    if (!read_file(path, text) || text.empty()) {
+        err = "could not read " + path;
+        return false;
+    }
+    bool ok;
+    if (text[0] == '{') {
+        Json::Value j;
+        ok = parse_object(text, j) && j.get("v", 0).asInt() == 1;
+        if (!ok)
+            err = path + " is damaged";
+        else
+            ok = unwrap(j, u, seed, err);
+    } else {
+        ok = text.size() >= 64 && unhex(std::string_view(text).substr(0, 64), seed, 32);
+        if (!ok)
+            err = path + " is damaged";
+    }
+    OPENSSL_cleanse(text.data(), text.size());
+    return ok;
+}
+
+std::string ask_hidden(const char *prompt)
+{
+    int fd = open("/dev/tty", O_RDWR);
+    if (fd < 0)
+        return "";
+    struct termios was, quiet;
+    bool tty = tcgetattr(fd, &was) == 0;
+    if (tty) {
+        quiet = was;
+        quiet.c_lflag &= ~(tcflag_t)ECHO;
+        tcsetattr(fd, TCSAFLUSH, &quiet);
+    }
+    if (write(fd, prompt, strlen(prompt)) < 0) {}
+    std::string out;
+    char ch;
+    while (read(fd, &ch, 1) == 1 && ch != '\n')
+        out += ch;
+    if (tty)
+        tcsetattr(fd, TCSAFLUSH, &was);
+    if (write(fd, "\n", 1) < 0) {}
+    close(fd);
+    if (!out.empty() && out.back() == '\r')
+        out.pop_back();
+    return out;
+}
+
+} // namespace
+
+bool unlock_from_env(const std::string &secret_file, bool ask, Unlock &out, std::string &err)
+{
+    std::string file = secret_file;
+    if (file.empty() && getenv("LEVEE_UNLOCK_SECRET_FILE"))
+        file = getenv("LEVEE_UNLOCK_SECRET_FILE");
+    if (!file.empty()) {
+        if (!read_file(file, out.secret)) {
+            err = "could not read the unlock secret file " + file;
+            return false;
+        }
+        while (!out.secret.empty() && (out.secret.back() == '\n' || out.secret.back() == '\r'))
+            out.secret.pop_back();
+    } else if (getenv("LEVEE_UNLOCK_SECRET")) {
+        out.secret = getenv("LEVEE_UNLOCK_SECRET");
+    }
+    if (ask && out.secret.empty())
+        out.passphrase = ask_hidden("levee.key passphrase: ");
+    return true;
+}
+
+bool key_wrapped(const std::string &dir, std::string *id)
+{
+    std::string text;
+    if (id)
+        id->clear();
+    if (!read_file(dir + "/levee.key", text) || text.empty() || text[0] != '{')
+        return false;
+    Json::Value j;
+    if (id && parse_object(text, j) && j["id"].isString())
+        *id = j["id"].asString();
+    return true;
+}
+
+bool load_or_create_key(const std::string &dir, Key &k, std::string &err, const Unlock &unlock)
 {
     std::error_code ec;
     fs::create_directories(dir, ec);
@@ -41,20 +234,77 @@ bool load_or_create_key(const std::string &dir, Key &k, std::string &err)
             return false;
         }
         OPENSSL_cleanse(seed, sizeof seed);
-        if (!read_file(path, text)) {
-            err = "could not read " + path;
-            return false;
-        }
     }
-    if (text.size() < 64 || !unhex(text.substr(0, 64), k.seed, 32) || pp_ed25519_public(k.seed, k.pub) != 0 ||
-        pp_seal_key_from_seed(k.seed, PP_SEAL_INFO_LEVEE, k.seal_sk, k.seal_pk) != 0) {
+    OPENSSL_cleanse(text.data(), text.size());
+    unsigned char seed[32];
+    if (!read_seed(dir, unlock, seed, err))
+        return false;
+    bool ok = key_of(seed, k);
+    OPENSSL_cleanse(seed, sizeof seed);
+    if (!ok)
         err = path + " is damaged";
+    return ok;
+}
+
+bool rewrap_key(const std::string &dir, const Unlock &unlock, const Unlock &ways, std::string &err, unsigned log2_n)
+{
+    unsigned char seed[32];
+    if (!read_seed(dir, unlock, seed, err))
+        return false;
+    Key k;
+    if (!key_of(seed, k)) {
+        OPENSSL_cleanse(seed, sizeof seed);
+        err = "levee.key is damaged";
         return false;
     }
-    char id[PP_ID_LEN + 1];
-    pp_key_id_b32(PP_LABEL_LEVEE, k.pub, id);
-    k.id = id;
-    return true;
+    OPENSSL_cleanse(k.seal_sk, 32);
+    std::string text;
+    if (ways.secret.empty() && ways.passphrase.empty()) {
+        text = hex(seed, 32) + "\n";
+    } else {
+        if (!ways.secret.empty() && ways.secret.size() < SECRET_MIN) {
+            OPENSSL_cleanse(seed, sizeof seed);
+            err = "an unlock secret needs at least 16 bytes";
+            return false;
+        }
+        Json::Value j(Json::objectValue), wraps(Json::arrayValue);
+        j["v"] = 1;
+        j["id"] = k.id;
+        for (int which = 0; which < 2; which++) {
+            const std::string &given = which == 0 ? ways.secret : ways.passphrase;
+            if (given.empty())
+                continue;
+            unsigned char salt[SALT], kw[32], wrapped[WRAPPED];
+            bool ok = random_bytes(salt, SALT) && random_bytes(wrapped, 12) &&
+                      (which == 0 ? secret_key(given, salt, kw) : passphrase_key(given, salt, log2_n, 8, 1, kw)) &&
+                      aead(true, kw, wrapped, aad_of(which == 0 ? "secret" : "passphrase", k.id), seed, 32, wrapped + 12, wrapped + 12 + 32);
+            OPENSSL_cleanse(kw, sizeof kw);
+            if (!ok) {
+                OPENSSL_cleanse(seed, sizeof seed);
+                err = "could not wrap the key";
+                return false;
+            }
+            Json::Value w(Json::objectValue);
+            w["kind"] = which == 0 ? "secret" : "passphrase";
+            w["salt"] = hex(salt, SALT);
+            if (which == 1) {
+                w["scrypt"]["log2_n"] = log2_n;
+                w["scrypt"]["r"] = 8;
+                w["scrypt"]["p"] = 1;
+            }
+            w["wrapped"] = hex(wrapped, WRAPPED);
+            wraps.append(w);
+        }
+        j["wraps"] = wraps;
+        text = to_json(j) + "\n";
+    }
+    OPENSSL_cleanse(seed, sizeof seed);
+    OPENSSL_cleanse(k.seed, 32);
+    bool ok = write_file(dir + "/levee.key", text, true);
+    OPENSSL_cleanse(text.data(), text.size());
+    if (!ok)
+        err = "could not write " + dir + "/levee.key";
+    return ok;
 }
 
 bool Store::open(const std::string &dir, std::string &err)

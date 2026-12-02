@@ -65,6 +65,8 @@ int main()
     };
     Config c;
     CHECK(load("", c) && c.trusted_proxies.empty());
+    CHECK(c.unlock_secret_file.empty());
+    CHECK(load("unlock_secret_file: /run/secrets/levee_unlock\n", c) && c.unlock_secret_file == "/run/secrets/levee_unlock");
     CHECK(load("trusted_proxies: [127.0.0.1, 172.16.0.0/12, '::1']\n", c) && c.trusted_proxies.size() == 3 && c.trusted_proxies[2].v6);
     CHECK(!load("trusted_proxies: 127.0.0.1\n", c) && err.find("trusted_proxies") != std::string::npos);
     CHECK(!load("trusted_proxies: [proxy.example.org]\n", c) && err.find("proxy.example.org") != std::string::npos);
