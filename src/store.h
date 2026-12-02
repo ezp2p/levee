@@ -3,7 +3,8 @@
 /* What a Levee keeps, as plain files in its data folder (README.md, "The data folder"; the protocol's spec/06, "What a Levee
  * keeps"). No database. Not thread-safe: the Levee calls it under its own lock.
  *
- *   levee.key              the seed of its Ed25519 key, hex (0600): its id and sealing key come from it
+ *   levee.key              the seed of its Ed25519 key, hex (0600): its id and sealing key come from it; or that seed wrapped
+ *                          for a container secret or a passphrase (below)
  *   cert.pem, key.pem      TLS, self-signed unless the operator put their own (tls.h)
  *   join.json              the Puddle it serves (id and key chain), the relay's credentials, an open join token
  *   peers.json             who may reach the Puddle: its friends' chains and its phones' keys (sealed to the Levee on the way)
@@ -32,8 +33,35 @@ struct Key {
     unsigned char seal_sk[32] = {}, seal_pk[32] = {};
 };
 
-/* Make levee.key in `dir` (which is made too) unless it is there; then read it. */
-bool load_or_create_key(const std::string &dir, Key &out, std::string &err);
+/* How levee.key may be kept (ezp2p/levee#18; the wiki's levee/design, "The key at rest"): as a hex line (the default), or
+ * wrapped, so a copy of the data folder alone is not the Levee:
+ *
+ *   {"v":1,"id":"<the Levee's id>","wraps":[{"kind":"secret","salt":"<16 bytes>","wrapped":"<60 bytes>"},
+ *                                           {"kind":"passphrase","salt":..,"scrypt":{"log2_n":17,"r":8,"p":1},"wrapped":..}]}
+ *
+ * Each way in gives a 32-byte key, as a Puddle's keyring does (the wiki's protocol/storage): a container secret (at least
+ * 16 bytes) HKDF-SHA256(secret, salt, "puddle-unlock-secret-v1"); a passphrase scrypt(passphrase, salt). The seed is wrapped
+ * under it: a random 12-byte nonce, then ChaCha20-Poly1305 with aad "levee-key-wrap-v1\n<kind>\n<id>". Unwrapping checks
+ * the seed gives that id. */
+struct Unlock {
+    std::string secret;     /* a container secret ("" for none) */
+    std::string passphrase; /* "" for none */
+};
+
+/* What there is to unlock levee.key with: from `secret_file` (the `unlock_secret_file` setting) or $LEVEE_UNLOCK_SECRET_FILE,
+ * or $LEVEE_UNLOCK_SECRET; and when none is given and `ask` (a terminal is there), a passphrase asked for. false (and `err`)
+ * if a secret file is named but can't be read. */
+bool unlock_from_env(const std::string &secret_file, bool ask, Unlock &out, std::string &err);
+
+/* Whether levee.key in `dir` is wrapped; the Levee's id without unlocking it. */
+bool key_wrapped(const std::string &dir, std::string *id = nullptr);
+
+/* Make levee.key in `dir` (which is made too) unless it is there; then read it, unwrapping it with `unlock` if it is wrapped. */
+bool load_or_create_key(const std::string &dir, Key &out, std::string &err, const Unlock &unlock = {});
+
+/* Keep levee.key wrapped for the ways `ways` gives (a secret, a passphrase or both, replacing those it had), or (`ways` empty)
+ * as a plain hex line again. The key, and so the Levee, stays the same: `unlock` opens it as it is now. Whole or not at all. */
+bool rewrap_key(const std::string &dir, const Unlock &unlock, const Unlock &ways, std::string &err, unsigned log2_n = 17);
 
 struct Join {
     std::string puddle;      /* the Puddle's id; "" = none joined */
