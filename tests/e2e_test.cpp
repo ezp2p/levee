@@ -152,9 +152,35 @@ static std::string id_of_message(Node &n, const std::string &with, const std::st
     return "";
 }
 
+/* Whether `what` is anywhere in the files the Levee keeps or in its log, as it is or in base64. */
+static bool levee_holds(const LeveeProc &lv, const std::string &what, bool expected = false)
+{
+    std::vector<std::string> looking = { what };
+    for (int skip = 0; skip < 3; skip++) { /* base64 of it, whichever byte of three it starts on */
+        std::string part = what.substr(skip, (what.size() - skip) / 3 * 3);
+        looking.push_back(levee::base64((const unsigned char *)part.data(), part.size()));
+    }
+    std::vector<std::filesystem::path> files = { lv.dir + "/leveed.log" };
+    for (const auto &e : std::filesystem::recursive_directory_iterator(lv.dir + "/data"))
+        if (e.is_regular_file())
+            files.push_back(e.path());
+    for (const auto &f : files) {
+        std::ifstream in(f, std::ios::binary);
+        std::string all((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        for (const std::string &l : looking)
+            if (all.find(l) != std::string::npos) {
+                if (!expected)
+                    fprintf(stderr, "the Levee holds '%s' in %s\n", what.c_str(), f.c_str());
+                return true;
+            }
+    }
+    return false;
+}
+
 int main()
 {
     setenv("PUDDLE_OWN_SYNC_MS", "500", 1);
+    setenv("LEVEE_LOG", "debug", 1); /* the blindness checks read the log too, at its most talkative */
     if (access(PUDDLED, X_OK) != 0) {
         fprintf(stderr, "e2e_test: skipped: no puddled at %s (build Puddle, or set -DPUDDLED=)\n", PUDDLED);
         return 77;
@@ -258,6 +284,22 @@ int main()
     CHECK(bob.call("POST", "/api/v1/conversations/" + a_id + "/messages/send", "{\"body\":\"while you were out\"}").status < 300);
     CHECK(until([&] { return delivered(bob, a_id, "while you were out"); }, 40000));
     CHECK(lv.ctl("status").find("waiting for the Puddle: 0 ") == std::string::npos);
+    /* ---- blind: a message and a stranger's first friend request wait there, and none of it can be read ---- */
+    const std::string secret = "zq-marker-a-message-kept-while-away", note = "zq-marker-a-first-friend-request";
+    CHECK(bob.call("POST", "/api/v1/conversations/" + a_id + "/messages/send", "{\"body\":\"" + secret + "\"}").status < 300);
+    CHECK(until([&] { return delivered(bob, a_id, secret); }, 40000));
+    Node carol;
+    CHECK(carol.make(root, "carol"));
+    Json::Value ask;
+    ask["target"] = a_link;
+    ask["message"] = note;
+    CHECK(carol.call("POST", "/api/v1/streams/request", levee::to_json(ask)).status == 201);
+    CHECK(until([&] { return lv.ctl("status").find("waiting for the Puddle: 3 ") != std::string::npos; }, 30000));
+    CHECK(levee_holds(lv, b_id, true)); /* the check does look: who sent what is no secret from it */
+    CHECK(!levee_holds(lv, secret));
+    CHECK(!levee_holds(lv, note));
+    CHECK(!levee_holds(lv, "while you were out"));
+    carol.down();
     /* ---- she comes back, and it is handed over ---- */
     CHECK(alice.up());
     CHECK(until([&] { return has_text(alice, b_id, "while you were out"); }, 40000));
@@ -276,6 +318,9 @@ int main()
     CHECK(alice.call("POST", "/api/v1/conversations/" + b_id + "/messages/send", levee::to_json(msg)).status < 300);
     CHECK(until([&] { return has_text(bob, a_id, "a file for you"); }, 30000));
     CHECK(until([&] { return lv.ctl("status").find("files waiting for friends: 1") != std::string::npos; }, 30000));
+    CHECK(!levee_holds(lv, "pattern.bin"));
+    CHECK(!levee_holds(lv, bytes.substr(1000, 48)));
+    CHECK(!levee_holds(lv, bytes.substr((1 << 20) + 77, 48)));
     std::string message_id;
     {
         Json::Value page = bob.json("GET", "/api/v1/conversations/" + a_id + "/messages?limit=50");

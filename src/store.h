@@ -69,7 +69,18 @@ struct Join {
     std::string turn_user, turn_pass;
     std::string token;       /* an open join token, "" for none */
     bool replace = false;    /* the token may replace the Puddle joined now */
+    bool ever = false;       /* a Puddle has joined at some time: the first link is spent, later ones expire */
+    int64_t expires = 0;     /* when the open token stops being good (ms); 0 = never (the first one) */
 };
+
+/* The token a join link carries now, made if need be. The first, before any Puddle ever joined, is the operator's
+ * (`join_token`) or a random one, stays the same however often it is asked for, and never expires. A later one is new
+ * each time and expires. false with the reason in `err`; `replace` allows one while a Puddle is joined. The caller saves
+ * the join afterwards (Store::save_join). */
+/* "levee://..." for `token`, also written to <data_dir>/join-link for automation to read. */
+std::string join_link(const std::string &data_dir, const std::string &address, const Key &key, const std::string &token);
+
+bool open_join_token(Join &j, const std::string &supplied, double expiry_hours, int64_t now_ms, bool replace, std::string &err);
 
 /* A request for the Puddle: live (someone waits for the answer) or spooled (answered with a custody receipt). */
 struct Item {

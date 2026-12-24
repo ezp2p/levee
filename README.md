@@ -26,7 +26,7 @@ Work still to do is on the [project board](https://github.com/orgs/ezp2p/project
 ```sh
 git clone https://github.com/ezp2p/levee && cd levee
 LEVEE_ADDRESS=levee.example.org docker compose up -d
-docker compose exec levee leveectl join     # a levee:// link: paste it into your Puddle, Settings → Levee
+docker compose logs levee                   # the levee:// link: paste it into your Puddle, Settings → Levee
 ```
 
 ## Build and test

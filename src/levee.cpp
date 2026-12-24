@@ -2,6 +2,7 @@
 
 #include "util.h"
 
+#include <unistd.h>
 #include <drogon/HttpClient.h>
 #include <trantor/utils/Logger.h>
 
@@ -561,10 +562,12 @@ void Levee::attach(const HttpRequestPtr &req, Callback &&cb)
             if (fresh.open(store_.dir(), err)) {
                 j.token = fresh.join().token;
                 j.replace = fresh.join().replace;
+                j.expires = fresh.join().expires;
             }
         }
         bool same = j.puddle == sig.id;
-        bool by_token = !token.empty() && !j.token.empty() && token == j.token && (j.puddle.empty() || same || j.replace);
+        bool by_token = !token.empty() && !j.token.empty() && token == j.token && (j.puddle.empty() || same || j.replace) &&
+                        (!j.expires || wall_ms() < j.expires);
         if (!same && !by_token)
             return cb(not_found());
         if (!same) { /* a new Puddle: nothing of the old one's stays */
@@ -583,8 +586,11 @@ void Levee::attach(const HttpRequestPtr &req, Callback &&cb)
         }
         j.puddle = sig.id;
         j.chain = chain;
-        if (by_token)
-            j.token.clear(), j.replace = false;
+        j.ever = true;
+        if (by_token) {
+            j.token.clear(), j.replace = false, j.expires = 0;
+            unlink((store_.dir() + "/join-link").c_str());
+        }
         if (j.turn_user.empty())
             j.turn_user = random_token(), j.turn_pass = random_token();
         if (!store_.save_join())

@@ -330,6 +330,8 @@ bool Store::open(const std::string &dir, std::string &err)
         join_.turn_pass = j.get("turn_pass", "").asString();
         join_.token = j.get("token", "").asString();
         join_.replace = j.get("replace", false).asBool();
+        join_.ever = j.get("ever", !join_.puddle.empty()).asBool();
+        join_.expires = j.get("expires", 0).asInt64();
     }
     if (read_file(dir + "/peers.json", text)) {
         std::string why;
@@ -421,6 +423,37 @@ uint64_t Store::next_n()
     return next_n_++;
 }
 
+std::string join_link(const std::string &data_dir, const std::string &address, const Key &key, const std::string &token)
+{
+    std::string link = "levee://" + address + "?id=" + key.id + "&k=" + base32(key.seal_pk, 32) + "&token=" + token;
+    write_file(data_dir + "/join-link", link + "\n", true);
+    return link;
+}
+
+bool open_join_token(Join &j, const std::string &supplied, double expiry_hours, int64_t now_ms, bool replace, std::string &err)
+{
+    if (!j.puddle.empty() && !replace) {
+        err = "the Puddle " + j.puddle + " is joined; `join --replace` makes a link another may join with, which replaces it";
+        return false;
+    }
+    if (!j.ever) {
+        if (!supplied.empty())
+            j.token = supplied;
+        else if (j.token.empty())
+            j.token = random_token();
+        j.expires = 0;
+    } else {
+        j.token = random_token();
+        j.expires = now_ms + (int64_t)(expiry_hours * 3600 * 1000);
+    }
+    j.replace = replace;
+    if (j.token.empty()) {
+        err = "no random numbers";
+        return false;
+    }
+    return true;
+}
+
 bool Store::save_join()
 {
     Json::Value j;
@@ -430,6 +463,8 @@ bool Store::save_join()
     j["turn_pass"] = join_.turn_pass;
     j["token"] = join_.token;
     j["replace"] = join_.replace;
+    j["ever"] = join_.ever;
+    j["expires"] = (Json::Int64)join_.expires;
     return write_file(dir_ + "/join.json", to_json(j) + "\n", true);
 }
 
