@@ -371,6 +371,8 @@ void Levee::incoming(const HttpRequestPtr &req, Callback &&cb)
             it.live = true;
             Waiting w;
             w.to = own;
+            if (path.compare(0, 11, "/device/v1/") == 0)
+                w.only = std::string(req->getHeader("x-puddle-to-device"));
             /* the device that will take it doesn't keep everything, and one that does is away: a copy waits for that one */
             if (own.empty() && chosen_device(now, to_device) && devices_[to_device].history != 0) {
                 std::string path_only = it.target.substr(0, it.target.find('?'));
@@ -436,7 +438,7 @@ Json::Value Levee::items_after(uint64_t after, bool &any, const std::string &dev
             by_n[i.n] = item_json(i);
     for (auto &[n, w] : live_) {
         /* between own devices: to any but the asker. Anyone else's: to the chosen one. */
-        bool mine = w.to.empty() ? chosen : w.to != device;
+        bool mine = !w.only.empty() ? w.only == device : w.to.empty() ? chosen : w.to != device;
         if (mine && n > after && !w.handed && by_n.size() < INBOX_MAX_ITEMS && bytes < INBOX_MAX_BYTES)
             by_n[n] = item_json(w.item);
     }

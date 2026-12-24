@@ -73,6 +73,7 @@ public:
 private:
     struct Waiting {
         std::string to;      /* a request between the Puddle's own devices: the one that asked, "" for anyone else's */
+        std::string only;    /* a device asking to be paired names the one that made its link: handed to that one */
         std::string taken;   /* the device it was handed to */
         int64_t taken_at = 0;
         Item item;

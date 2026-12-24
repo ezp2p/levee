@@ -6,6 +6,7 @@
 
 #include "harness.h"
 
+#include <thread>
 #include <fstream>
 #include <sys/stat.h>
 
@@ -252,6 +253,53 @@ int main()
     CHECK(alice.up());
     CHECK(until([&] { return has_text(alice, b_id, "is the other one on?") && has_text(alice, b_id, "yes, from the second"); }, 60000));
     two.down();
+
+    /* ---- a third, with nothing on it: it asks with a pairing link, and she allows it on the first ---- */
+    {
+        Json::Value made = alice.json("POST", "/api/v1/devices/pair", "{}");
+        std::string dir = root + "/three", conf = dir + "/puddle.yaml", out;
+        mkdir(dir.c_str(), 0700);
+        std::ofstream(dir + "/profiles.yaml") << "profiles:\n  - id: main\n    display_name: alice\n";
+        std::ofstream(conf) << "address: 127.0.0.1\nport: " << free_port() << "\ndata_dir: " << dir << "/data\nprofiles: " << dir << "/profiles.yaml\n";
+        CHECK(!made["link"].asString().empty());
+        std::thread joining([&] { out = run_out(std::string(PUDDLED) + " -c " + conf + " --link-device '" + made["link"].asString() + "' < /dev/null 2>&1"); });
+        std::string id;
+        CHECK(until([&] {
+            Json::Value list = alice.json("GET", "/api/v1/devices");
+            for (const Json::Value &d : list["devices"])
+                if (d["state"].asString() == "pending")
+                    id = d["id"].asString();
+            return !id.empty();
+        }, 20000));
+        CHECK(alice.call("POST", "/api/v1/devices/" + id + "/accept", "{\"own\":true}").status == 200);
+        joining.join();
+        if (out.find("Linked.") == std::string::npos)
+            fprintf(stderr, "puddled --link-device with a link: %s\n", out.c_str());
+        CHECK(out.find("Linked.") != std::string::npos);
+        CHECK(alice.json("GET", "/api/v1/devices")["devices"].empty()); /* given the identity, and off the list */
+    }
+
+    /* ---- and as the app does it: told where to copy from, it links once it is running ---- */
+    {
+        Node four;
+        four.name = "four";
+        four.dir = root + "/four";
+        four.conf = four.dir + "/puddle.yaml";
+        four.port = free_port();
+        mkdir(four.dir.c_str(), 0700);
+        mkdir((four.dir + "/data").c_str(), 0700);
+        std::filesystem::copy(alice.dir + "/data/identity", four.dir + "/data/identity", std::filesystem::copy_options::recursive);
+        std::error_code none;
+        std::filesystem::copy(alice.dir + "/data/schema.json", four.dir + "/data/schema.json", none);
+        std::ofstream(four.dir + "/profiles.yaml") << "profiles:\n  - id: main\n    display_name: alice\n";
+        std::ofstream(four.conf) << "address: 127.0.0.1\nport: " << four.port << "\ndata_dir: " << four.dir << "/data\nprofiles: " << four.dir
+                                 << "/profiles.yaml\n";
+        std::ofstream(four.dir + "/data/identity/link-from") << "127.0.0.1:" << lv.port;
+        CHECK(four.up());
+        CHECK(until([&] { return has_text(four, b_id, "hi alice") && four.json("GET", "/api/v1/levee")["attached"].asBool(); }, 40000));
+        CHECK(until([&] { return access((four.dir + "/data/identity/link-from").c_str(), F_OK) != 0; }, 10000));
+        four.down();
+    }
 
     /* ---- a call: Alice's media goes through her Levee's relay, Bob's straight to it ---- */
     Reply started = alice.call("POST", "/api/v1/calls/start", "{\"user\":\"" + b_id + "\"}");
