@@ -14,6 +14,7 @@
  * Outgoing (`send`) the Levee makes the Puddle's request for it and hands back the answer. Files wait here until each friend
  * has fetched them. Thread-safe: Drogon calls in from several threads; one lock guards the state. */
 
+#include "choose.h"
 #include "config.h"
 #include "store.h"
 #include "turn.h"
@@ -71,12 +72,16 @@ public:
 
 private:
     struct Waiting {
+        std::string to;      /* a request between the Puddle's own devices: the one that asked, "" for anyone else's */
+        std::string taken;   /* the device it was handed to */
+        int64_t taken_at = 0;
         Item item;
         Callback cb;
         int64_t deadline = 0;
         bool handed = false; /* given to the Puddle on inbox already */
     };
     struct Poll {
+        std::string device;  /* X-Puddle-Device */
         uint64_t after = 0;
         Callback cb;
         int64_t deadline = 0;
@@ -101,7 +106,9 @@ private:
     /* open a body sealed to this Levee (attach, peers, ready); "" with false if it won't */
     bool open_sealed(const drogon::HttpRequestPtr &req, const pp_reqsig &sig, std::string &plain, unsigned char answer_key[32]);
     /* the items with n > after, as inbox gives them; locked */
-    Json::Value items_after(uint64_t after, bool &any);
+    Json::Value items_after(uint64_t after, bool &any, const std::string &device);
+    /* the device to hand things to now (choose.h): "" with false if none is attached */
+    bool chosen_device(int64_t now, std::string &id) const;
     /* hand what is new to whoever waits on inbox; locked, the callbacks to call collected in `out` */
     void wake_polls(std::vector<std::pair<Callback, drogon::HttpResponsePtr>> &out);
     bool attached_now(int64_t now) const;
@@ -124,6 +131,7 @@ private:
 
     std::mutex mu_;
     std::map<uint64_t, Waiting> live_;
+    std::map<std::string, Device> devices_; /* by X-Puddle-Device; here is worked out when asked */
     std::vector<Poll> polls_;
     std::deque<std::pair<uint64_t, std::pair<std::string, std::string>>> notices_; /* n -> (file, by) */
     int64_t last_poll_ = 0;

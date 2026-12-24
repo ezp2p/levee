@@ -32,6 +32,27 @@ struct Node {
         }
         return up();
     }
+    /* another device of `first`'s: its identity copied over (as `puddled --restore` would), then `puddled --link-device` */
+    bool link_to(const std::string &root, const Node &first, const std::string &address)
+    {
+        name = "two";
+        dir = root + "/two";
+        conf = dir + "/puddle.yaml";
+        mkdir(dir.c_str(), 0700);
+        mkdir((dir + "/data").c_str(), 0700);
+        std::filesystem::copy(first.dir + "/data/identity", dir + "/data/identity", std::filesystem::copy_options::recursive);
+        std::error_code none; /* (only once a folder has been upgraded) */
+        std::filesystem::copy(first.dir + "/data/schema.json", dir + "/data/schema.json", none);
+        std::ofstream(dir + "/profiles.yaml") << "profiles:\n  - id: main\n    display_name: alice\n";
+        port = free_port();
+        std::ofstream(conf) << "address: 127.0.0.1\nport: " << port << "\ndata_dir: " << dir << "/data\nprofiles: " << dir << "/profiles.yaml\n";
+        std::string out = run_out(std::string(PUDDLED) + " -c " + conf + " --link-device " + address + " < /dev/null 2>&1");
+        if (out.find("Linked.") == std::string::npos) {
+            fprintf(stderr, "puddled --link-device: %s\n", out.c_str());
+            return false;
+        }
+        return true;
+    }
     bool up()
     {
         pid = spawn({ PUDDLED, "-c", conf }, dir + "/log");
@@ -133,6 +154,7 @@ static std::string id_of_message(Node &n, const std::string &with, const std::st
 
 int main()
 {
+    setenv("PUDDLE_OWN_SYNC_MS", "500", 1);
     if (access(PUDDLED, X_OK) != 0) {
         fprintf(stderr, "e2e_test: skipped: no puddled at %s (build Puddle, or set -DPUDDLED=)\n", PUDDLED);
         return 77;
@@ -186,6 +208,25 @@ int main()
     CHECK(until([&] { return has_text(bob, a_id, "hi bob, from behind my levee"); }, 30000));
     CHECK(until([&] { return delivered(alice, b_id, "hi bob, from behind my levee"); }, 30000));
 
+    /* ---- Alice gets a second computer: the same identity, a whole Puddle of its own, behind the same Levee ---- */
+    Node two;
+    CHECK(two.link_to(root, alice, "127.0.0.1:" + std::to_string(lv.port)));
+    CHECK(two.up());
+    CHECK(has_text(two, b_id, "hi alice") && has_text(two, b_id, "hi bob, from behind my levee")); /* copied when it was linked */
+    CHECK(until([&] { return two.json("GET", "/api/v1/levee")["attached"].asBool(); }, 20000));
+    /* what a friend sends reaches one of them, and the other copies it */
+    CHECK(bob.call("POST", "/api/v1/conversations/" + a_id + "/messages/send", "{\"body\":\"for both computers\"}").status < 300);
+    CHECK(until([&] { return has_text(alice, b_id, "for both computers") && has_text(two, b_id, "for both computers"); }, 40000));
+    /* the first one off: the second carries on by itself, and the first catches up later */
+    alice.down();
+    CHECK(bob.call("POST", "/api/v1/conversations/" + a_id + "/messages/send", "{\"body\":\"is the other one on?\"}").status < 300);
+    CHECK(until([&] { return has_text(two, b_id, "is the other one on?"); }, 60000));
+    CHECK(two.call("POST", "/api/v1/conversations/" + b_id + "/messages/send", "{\"body\":\"yes, from the second\"}").status < 300);
+    CHECK(until([&] { return has_text(bob, a_id, "yes, from the second"); }, 30000));
+    CHECK(alice.up());
+    CHECK(until([&] { return has_text(alice, b_id, "is the other one on?") && has_text(alice, b_id, "yes, from the second"); }, 60000));
+    two.down();
+
     /* ---- a call: Alice's media goes through her Levee's relay, Bob's straight to it ---- */
     Reply started = alice.call("POST", "/api/v1/calls/start", "{\"user\":\"" + b_id + "\"}");
     Json::Value call;
@@ -212,7 +253,7 @@ int main()
 
     /* ---- Alice is away: the Levee takes what Bob sends, and Bob counts it delivered ---- */
     /* Bob knows which Levee answers for her (it came with her answer to his request) */
-    CHECK(run_out("grep -rl levee_id " + bob.dir + "/data/state/streams").find(a_id) != std::string::npos);
+    CHECK(run_out("grep -h levee_id " + bob.dir + "/data/account/*.jsonl").find(a_id) != std::string::npos);
     alice.down();
     CHECK(bob.call("POST", "/api/v1/conversations/" + a_id + "/messages/send", "{\"body\":\"while you were out\"}").status < 300);
     CHECK(until([&] { return delivered(bob, a_id, "while you were out"); }, 40000));

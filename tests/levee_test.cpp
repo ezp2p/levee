@@ -4,6 +4,8 @@
 
 #include "harness.h"
 
+#include "choose.h"
+
 using levee::base64;
 using levee::parse_object;
 using levee::sha256_hex;
@@ -49,8 +51,23 @@ static Sent puddle_call(unsigned port, const Ident &me, const std::string &levee
     return s;
 }
 
+/* which of a Puddle's devices is handed what comes in (src/choose.h) */
+static void choosing()
+{
+    using levee::Device;
+    auto pick = [](std::vector<Device> d) { return levee::choose_device(d); };
+    CHECK(pick({}) == -1);
+    CHECK(pick({ { "a", 0, false, 5, -1 } }) == -1);                                  /* nobody here */
+    CHECK(pick({ { "a", 7, true, 9, 10 }, { "b", 0, true, 1, 900 } }) == 1);          /* full history before quick */
+    CHECK(pick({ { "a", 7, true, 9, 10 }, { "b", 0, false, 1, 900 } }) == 0);         /* but one that is here */
+    CHECK(pick({ { "a", 0, true, 9, 300 }, { "b", 0, true, 1, 20 } }) == 1);          /* then the quickest */
+    CHECK(pick({ { "a", 0, true, 9, 300 }, { "b", 0, true, 1, -1 } }) == 1);          /* an untimed one is tried */
+    CHECK(pick({ { "a", 0, true, 1, -1 }, { "b", 0, true, 9, -1 } }) == 1);           /* then the last heard from */
+}
+
 int main()
 {
+    choosing();
     LeveeProc lv;
     std::string init = lv.ctl("init");
     CHECK(init.find("Levee ") == 0);

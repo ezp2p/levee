@@ -166,6 +166,23 @@ bool Levee::puddle_key(unsigned char pub[32]) const
     return true;
 }
 
+bool Levee::chosen_device(int64_t now, std::string &id) const
+{
+    std::vector<Device> all;
+    for (const auto &[name, d] : devices_) {
+        Device x = d;
+        x.here = now - x.last_seen < attached_ms;
+        for (const Poll &p : polls_)
+            x.here = x.here || (p.device == name && p.req && p.req->connected());
+        all.push_back(std::move(x));
+    }
+    int i = choose_device(all);
+    if (i < 0)
+        return false;
+    id = all[i].id;
+    return true;
+}
+
 bool Levee::attached_now(int64_t now) const
 {
     for (const Poll &p : polls_)
@@ -278,6 +295,31 @@ void Levee::incoming(const HttpRequestPtr &req, Callback &&cb)
             if (debug_log())
                 LOG_INFO << m << " " << path << " from " << sig.id << ": " << (int)a << (attached_now(now) ? ", the Puddle is here" : ", the Puddle is away");
         }
+        /* another of the Puddle's own devices, signing with the identity they share: handed to one that isn't the asker */
+        std::string own;
+        unsigned char mine[32];
+        if (!ok && sig.id == j.puddle && puddle_key(mine)) {
+            struct Look {
+                const unsigned char *pub;
+            } look = { mine };
+            auto lookup = [](void *u, const char *, const char *, unsigned char out[32]) -> int {
+                memcpy(out, ((Look *)u)->pub, 32);
+                return 1;
+            };
+            pp_authn a = pp_reqsig_authenticate(sig_header.c_str(), m.c_str(), target.c_str(), req->body().data(), req->body().size(),
+                                                j.puddle.c_str(), lookup, &look, nullptr, now, nullptr);
+            ok = a == PP_AUTHN_OK || a == PP_AUTHN_SKEW;
+            if (ok) {
+                own = std::string(req->getHeader("x-puddle-device"));
+                bool other = false;
+                for (const Poll &p : polls_)
+                    other = other || (p.device != own && p.req && p.req->connected());
+                for (const auto &[name, d] : devices_)
+                    other = other || (name != own && now - d.last_seen < attached_ms);
+                if (own.empty() || !other)
+                    return cb(not_found());
+            }
+        }
         /* a friend's Levee telling the Puddle it gave up on something of the Puddle's (spec/06, "When the Levee gives up") */
         unsigned char lk[32];
         if (!ok && known == store_.peers().end() && m == "POST" && path == "/stream/v1/undelivered" && store_.peer_levee(sig.id, lk)) {
@@ -323,9 +365,21 @@ void Levee::incoming(const HttpRequestPtr &req, Callback &&cb)
         it.sender = sig.id;
         it.nonce = sig.nonce;
 
-        if (attached_now(now)) {
+        std::string to_device;
+        if (!own.empty() || attached_now(now)) {
             it.live = true;
             Waiting w;
+            w.to = own;
+            /* the device that will take it doesn't keep everything, and one that does is away: a copy waits for that one */
+            if (own.empty() && chosen_device(now, to_device) && devices_[to_device].history != 0) {
+                std::string path_only = it.target.substr(0, it.target.find('?'));
+                if (one_way_route(it.method, path_only) && !store_.spooled_nonce(it.sender, it.nonce) &&
+                    store_.spool_bytes() + it.body.size() + 4096 <= cfg_.spool_max_bytes) {
+                    Item copy = it;
+                    copy.live = false;
+                    store_.spool(copy);
+                }
+            }
             w.item = std::move(it);
             w.cb = std::move(cb);
             w.deadline = now + answer_wait_ms;
@@ -344,9 +398,11 @@ void Levee::incoming(const HttpRequestPtr &req, Callback &&cb)
         cb(now_answer);
 }
 
-Json::Value Levee::items_after(uint64_t after, bool &any)
+Json::Value Levee::items_after(uint64_t after, bool &any, const std::string &device)
 {
     Json::Value items(Json::arrayValue);
+    std::string pick;
+    bool chosen = !chosen_device(wall_ms(), pick) || pick == device;
     std::vector<Json::Value> all;
     size_t bytes = 0;
     auto item_json = [&](const Item &i) {
@@ -374,13 +430,17 @@ Json::Value Levee::items_after(uint64_t after, bool &any)
         return v;
     };
     std::map<uint64_t, Json::Value> by_n;
-    for (const Item &i : store_.spooled_after(after, INBOX_MAX_ITEMS, INBOX_MAX_BYTES))
-        by_n[i.n] = item_json(i);
-    for (auto &[n, w] : live_)
-        if (n > after && !w.handed && by_n.size() < INBOX_MAX_ITEMS && bytes < INBOX_MAX_BYTES)
+    if (chosen)
+        for (const Item &i : store_.spooled_after(after, INBOX_MAX_ITEMS, INBOX_MAX_BYTES))
+            by_n[i.n] = item_json(i);
+    for (auto &[n, w] : live_) {
+        /* between own devices: to any but the asker. Anyone else's: to the chosen one. */
+        bool mine = w.to.empty() ? chosen : w.to != device;
+        if (mine && n > after && !w.handed && by_n.size() < INBOX_MAX_ITEMS && bytes < INBOX_MAX_BYTES)
             by_n[n] = item_json(w.item);
+    }
     for (auto &[n, fd] : notices_)
-        if (n > after) {
+        if (chosen && n > after) {
             Json::Value v;
             v["n"] = (Json::UInt64)n;
             v["file_done"]["file"] = fd.first;
@@ -388,7 +448,7 @@ Json::Value Levee::items_after(uint64_t after, bool &any)
             by_n[n] = v;
         }
     for (const Dropped &d : store_.dropped())
-        if (d.n > after) {
+        if (chosen && d.n > after) {
             Json::Value v;
             v["n"] = (Json::UInt64)d.n;
             v["dropped"]["from"] = d.from;
@@ -400,8 +460,11 @@ Json::Value Levee::items_after(uint64_t after, bool &any)
     for (auto &[n, v] : by_n) {
         items.append(v);
         auto w = live_.find(n);
-        if (w != live_.end())
+        if (w != live_.end()) {
             w->second.handed = true;
+            w->second.taken = device;
+            w->second.taken_at = wall_ms();
+        }
     }
     any = !by_n.empty();
     return items;
@@ -412,7 +475,7 @@ void Levee::wake_polls(std::vector<std::pair<Callback, HttpResponsePtr>> &out)
     std::vector<Poll> still;
     for (Poll &p : polls_) {
         bool any = false;
-        Json::Value items = items_after(p.after, any);
+        Json::Value items = items_after(p.after, any, p.device);
         if (!any) {
             still.push_back(std::move(p));
             continue;
@@ -515,6 +578,7 @@ void Levee::attach(const HttpRequestPtr &req, Callback &&cb)
                 w.cb(not_found());
             live_.clear();
             notices_.clear();
+            devices_.clear();
             j.turn_user.clear();
         }
         j.puddle = sig.id;
@@ -575,6 +639,7 @@ void Levee::detach(const HttpRequestPtr &req, Callback &&cb)
             dropped.push_back(std::move(p.cb));
         polls_.clear();
         notices_.clear();
+        devices_.clear();
         last_poll_ = 0;
         if (turn_)
             turn_->set_credentials("", "");
@@ -612,26 +677,42 @@ void Levee::inbox(const HttpRequestPtr &req, Callback &&cb)
         return cb(not_found());
     int64_t now = wall_ms();
     last_poll_ = now;
-    store_.drop_spooled_upto(after);
-    while (!notices_.empty() && notices_.front().first <= after)
-        notices_.pop_front();
-    auto &dr = store_.dropped();
-    size_t before = dr.size();
-    dr.erase(std::remove_if(dr.begin(), dr.end(), [after](const Dropped &d) { return d.n <= after; }), dr.end());
-    if (dr.size() != before)
-        store_.save_given_up();
-    /* one waiting at a time: an older request is answered empty */
-    for (Poll &p : polls_)
-        p.cb(json_answer(200, Json::Value(Json::objectValue)));
-    polls_.clear();
+    std::string device(req->getHeader("x-puddle-device"));
+    if (device.size() > 32)
+        return cb(not_found());
+    Device &d = devices_[device];
+    d.id = device;
+    d.history = atoi(std::string(req->getHeader("x-puddle-history")).c_str());
+    d.last_seen = now;
+    /* what this one has taken is forgotten only if it keeps everything (a Puddle with one device always says it does) */
+    if (d.history == 0) {
+        store_.drop_spooled_upto(after);
+        while (!notices_.empty() && notices_.front().first <= after)
+            notices_.pop_front();
+        auto &dr = store_.dropped();
+        size_t before = dr.size();
+        dr.erase(std::remove_if(dr.begin(), dr.end(), [after](const Dropped &x) { return x.n <= after; }), dr.end());
+        if (dr.size() != before)
+            store_.save_given_up();
+    }
+    /* one waiting at a time from each device: its older request is answered empty */
+    for (auto it = polls_.begin(); it != polls_.end();) {
+        if (it->device != device) {
+            ++it;
+            continue;
+        }
+        it->cb(json_answer(200, Json::Value(Json::objectValue)));
+        it = polls_.erase(it);
+    }
     bool any = false;
-    Json::Value items = items_after(after, any);
+    Json::Value items = items_after(after, any, device);
     if (any) {
         Json::Value v;
         v["items"] = items;
         return cb(json_answer(200, v));
     }
     Poll p;
+    p.device = device;
     p.after = after;
     p.cb = std::move(cb);
     p.deadline = now + inbox_wait_ms;
@@ -671,6 +752,9 @@ void Levee::answer(const HttpRequestPtr &req, uint64_t n, Callback &&cb)
         if (status < 100 || status > 599)
             return cb(status_only(400));
         waiting = std::move(w->second.cb);
+        auto took = devices_.find(w->second.taken);
+        if (w->second.to.empty() && took != devices_.end())
+            took->second.answer_ms = wall_ms() - w->second.taken_at;
         if (debug_log())
             LOG_INFO << "the Puddle answered " << n << ": " << status;
         live_.erase(w);
@@ -1055,6 +1139,7 @@ void Levee::tick()
             }
         }
         polls_ = std::move(still);
+        wake_polls(later); /* the device that was to take something may have gone, leaving it for another */
         /* the spool's limits, every few seconds (it is in memory); what runs out is given up, and said so */
         if (now - last_give_up_check_ >= 5000) {
             last_give_up_check_ = now;
