@@ -5,7 +5,7 @@ reaches your Puddle at the Levee's address. While your Puddle is on, what they s
 is off, what needs no answer waits at the Levee and is handed over when it comes back. Everything the Levee carries is
 sealed end to end, and it signs nothing in your name.
 
-One Levee serves one Puddle. It is a headless daemon with a config file and a data folder: no database, no app.
+One Levee serves one person: several of their devices can be attached at once, each a whole Puddle. It is a headless daemon with a config file and a data folder: no database, no app.
 
 ## Docs
 
