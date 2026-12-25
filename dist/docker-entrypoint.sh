@@ -3,6 +3,7 @@
 # after that the file is yours to edit and they are not read again:
 #   LEVEE_ADDRESS      how others reach your Puddle, host[:port], as your links will say it (required)
 #   LEVEE_PORT         the HTTPS port inside the container (default 8443): your reverse proxy forwards to it
+#   LEVEE_JOIN_TOKEN   the token of the first join link, if you want to choose it (26 characters of a-z and 2-7)
 #   LEVEE_TURN_PORT    the relay's UDP port (default 3478)
 #   LEVEE_RELAY_PORTS  the relayed UDP ports (default 49160-49199)
 #   LEVEE_PUBLIC_IP    the server's public IPv4 address, for calls (default: LEVEE_ADDRESS's host, looked up)
@@ -27,6 +28,9 @@ if [ ! -e "$config" ]; then
         echo "port: ${LEVEE_PORT:-8443}            # HTTPS; a reverse proxy in front forwards to it"
         echo "address: $(quote "$LEVEE_ADDRESS")    # what your Puddle's links say: how others reach it"
         echo "data_dir: /data/data"
+        if [ -n "${LEVEE_JOIN_TOKEN:-}" ]; then
+            echo "join_token: $(quote "$LEVEE_JOIN_TOKEN")"
+        fi
         echo
         echo "spool:"
         echo "  max_mb: 1024     # what waits for your Puddle while it is off"

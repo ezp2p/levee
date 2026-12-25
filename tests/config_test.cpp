@@ -71,6 +71,11 @@ int main()
     CHECK(!load("trusted_proxies: 127.0.0.1\n", c) && err.find("trusted_proxies") != std::string::npos);
     CHECK(!load("trusted_proxies: [proxy.example.org]\n", c) && err.find("proxy.example.org") != std::string::npos);
 
+    CHECK(load("", c) && c.join_token.empty() && c.join_expiry_hours == 24);
+    CHECK(load("join_token: abcdefghijklmnopqrstuvwx23\njoin_expiry_hours: 1\n", c) && c.join_token.size() == 26 && c.join_expiry_hours == 1);
+    CHECK(!load("join_token: short\n", c) && err.find("join_token") != std::string::npos);
+    CHECK(!load("join_expiry_hours: 0\n", c));
+
     std::filesystem::remove_all(dir);
     return finish("config_test");
 }

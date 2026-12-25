@@ -2,6 +2,7 @@
  * asked to stop (Ctrl-C or SIGTERM). Usage: leveed [-c levee.yaml] */
 
 #include "config.h"
+#include "util.h"
 #include "levee.h"
 #include "store.h"
 #include "tls.h"
@@ -60,6 +61,16 @@ int main(int argc, char **argv)
         fprintf(stderr, "leveed: %s\n", err.c_str());
         return 1;
     }
+    /* before any Puddle has ever joined there is a link waiting, printed here and kept in <data_dir>/join-link */
+    if (!store.join().ever && store.join().puddle.empty()) {
+        if (!open_join_token(store.join(), cfg.join_token, cfg.join_expiry_hours, wall_ms(), false, err) || !store.save_join()) {
+            fprintf(stderr, "leveed: could not make the join link %s\n", err.c_str());
+            return 1;
+        }
+        printf("No Puddle has joined yet. Give yours this link (good once):\n%s\n",
+               join_link(cfg.data_dir, cfg.address, key, store.join().token).c_str());
+    }
+
     Levee lv(cfg, key, store, app().getLoop());
 
     std::unique_ptr<Turn> turn;

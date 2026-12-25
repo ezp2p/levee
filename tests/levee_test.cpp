@@ -4,6 +4,8 @@
 
 #include "harness.h"
 
+#include "choose.h"
+
 using levee::base64;
 using levee::parse_object;
 using levee::sha256_hex;
@@ -49,8 +51,51 @@ static Sent puddle_call(unsigned port, const Ident &me, const std::string &levee
     return s;
 }
 
+/* which of a Puddle's devices is handed what comes in (src/choose.h) */
+static void choosing()
+{
+    using levee::Device;
+    auto pick = [](std::vector<Device> d) { return levee::choose_device(d); };
+    CHECK(pick({}) == -1);
+    CHECK(pick({ { "a", 0, false, 5, -1 } }) == -1);                                  /* nobody here */
+    CHECK(pick({ { "a", 7, true, 9, 10 }, { "b", 0, true, 1, 900 } }) == 1);          /* full history before quick */
+    CHECK(pick({ { "a", 7, true, 9, 10 }, { "b", 0, false, 1, 900 } }) == 0);         /* but one that is here */
+    CHECK(pick({ { "a", 0, true, 9, 300 }, { "b", 0, true, 1, 20 } }) == 1);          /* then the quickest */
+    CHECK(pick({ { "a", 0, true, 9, 300 }, { "b", 0, true, 1, -1 } }) == 1);          /* an untimed one is tried */
+    CHECK(pick({ { "a", 0, true, 1, -1 }, { "b", 0, true, 9, -1 } }) == 1);           /* then the last heard from */
+}
+
+/* The first link may be the operator's own and doesn't expire; a later one does. */
+static void join_links()
+{
+    const std::string mine = "abcdefghijklmnopqrstuvwx23";
+    LeveeProc lv("join_token: " + mine + "\njoin_expiry_hours: 0.0005\n"); /* 1.8 seconds */
+    CHECK(lv.start());
+    std::string first = run_out("cat " + lv.dir + "/data/join-link");
+    CHECK(query_value(first, "token") == mine);
+    std::string levee_id = query_value(first, "id");
+    unsigned char seal_pk[32];
+    CHECK(levee::unbase32(query_value(first, "k"), seal_pk, 32));
+    Ident puddle(7), other(8);
+    auto attach = [&](const Ident &who, const std::string &token) {
+        Json::Value v;
+        v["chain"] = who.chain;
+        v["token"] = token;
+        return puddle_call(lv.port, who, levee_id, seal_pk, "POST", "/levee/v1/attach", levee::to_json(v)).r.status;
+    };
+    std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+    CHECK(attach(puddle, mine) == 200); /* no expiry on the first */
+    std::string later = query_value(lv.ctl("join --replace"), "token");
+    CHECK(later.size() == 26 && later != mine); /* the operator's token is not used twice */
+    std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+    CHECK(attach(other, later) == 404);
+    CHECK(attach(other, query_value(lv.ctl("join --replace"), "token")) == 200);
+}
+
 int main()
 {
+    choosing();
+    join_links();
     LeveeProc lv;
     std::string init = lv.ctl("init");
     CHECK(init.find("Levee ") == 0);
@@ -59,9 +104,10 @@ int main()
     std::string levee_id = query_value(link, "id"), token = query_value(link, "token"), k = query_value(link, "k");
     unsigned char seal_pk[32];
     CHECK(pp_id_valid(levee_id.c_str()) && token.size() == 26 && levee::unbase32(k, seal_pk, 32));
-    link = lv.ctl("join"); /* nobody joined yet: another link replaces the first */
-    token = query_value(link, "token");
+    CHECK(query_value(lv.ctl("join"), "token") == token); /* nobody joined yet: the first link stays the same */
+    CHECK(run_out("cat " + lv.dir + "/data/join-link").find("token=" + token) != std::string::npos); /* for automation */
     CHECK(lv.start());
+    CHECK(run_out("cat " + lv.dir + "/leveed.log").find("token=" + token) != std::string::npos);
 
     Ident puddle(1), friend_(2), stranger(3), other(4);
 
@@ -239,6 +285,7 @@ int main()
     token = query_value(link, "token");
     a = puddle_call(lv.port, puddle, levee_id, seal_pk, "POST", "/levee/v1/attach", attach_body(puddle, token));
     CHECK(a.r.status == 200);
+    CHECK(run_out("test -e " + lv.dir + "/data/join-link || echo gone").find("gone") == 0); /* used: nothing left to read */
     lv.stop();
     CHECK(lv.start());
     a = puddle_call(lv.port, puddle, levee_id, seal_pk, "POST", "/levee/v1/attach", attach_body(puddle, ""));

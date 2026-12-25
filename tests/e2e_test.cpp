@@ -6,6 +6,7 @@
 
 #include "harness.h"
 
+#include <thread>
 #include <fstream>
 #include <sys/stat.h>
 
@@ -31,6 +32,27 @@ struct Node {
             return false;
         }
         return up();
+    }
+    /* another device of `first`'s: its identity copied over (as `puddled --restore` would), then `puddled --link-device` */
+    bool link_to(const std::string &root, const Node &first, const std::string &address)
+    {
+        name = "two";
+        dir = root + "/two";
+        conf = dir + "/puddle.yaml";
+        mkdir(dir.c_str(), 0700);
+        mkdir((dir + "/data").c_str(), 0700);
+        std::filesystem::copy(first.dir + "/data/identity", dir + "/data/identity", std::filesystem::copy_options::recursive);
+        std::error_code none; /* (only once a folder has been upgraded) */
+        std::filesystem::copy(first.dir + "/data/schema.json", dir + "/data/schema.json", none);
+        std::ofstream(dir + "/profiles.yaml") << "profiles:\n  - id: main\n    display_name: alice\n";
+        port = free_port();
+        std::ofstream(conf) << "address: 127.0.0.1\nport: " << port << "\ndata_dir: " << dir << "/data\nprofiles: " << dir << "/profiles.yaml\n";
+        std::string out = run_out(std::string(PUDDLED) + " -c " + conf + " --link-device " + address + " < /dev/null 2>&1");
+        if (out.find("Linked.") == std::string::npos) {
+            fprintf(stderr, "puddled --link-device: %s\n", out.c_str());
+            return false;
+        }
+        return true;
     }
     bool up()
     {
@@ -131,8 +153,35 @@ static std::string id_of_message(Node &n, const std::string &with, const std::st
     return "";
 }
 
+/* Whether `what` is anywhere in the files the Levee keeps or in its log, as it is or in base64. */
+static bool levee_holds(const LeveeProc &lv, const std::string &what, bool expected = false)
+{
+    std::vector<std::string> looking = { what };
+    for (int skip = 0; skip < 3; skip++) { /* base64 of it, whichever byte of three it starts on */
+        std::string part = what.substr(skip, (what.size() - skip) / 3 * 3);
+        looking.push_back(levee::base64((const unsigned char *)part.data(), part.size()));
+    }
+    std::vector<std::filesystem::path> files = { lv.dir + "/leveed.log" };
+    for (const auto &e : std::filesystem::recursive_directory_iterator(lv.dir + "/data"))
+        if (e.is_regular_file())
+            files.push_back(e.path());
+    for (const auto &f : files) {
+        std::ifstream in(f, std::ios::binary);
+        std::string all((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        for (const std::string &l : looking)
+            if (all.find(l) != std::string::npos) {
+                if (!expected)
+                    fprintf(stderr, "the Levee holds '%s' in %s\n", what.c_str(), f.c_str());
+                return true;
+            }
+    }
+    return false;
+}
+
 int main()
 {
+    setenv("PUDDLE_OWN_SYNC_MS", "500", 1);
+    setenv("LEVEE_LOG", "debug", 1); /* the blindness checks read the log too, at its most talkative */
     if (access(PUDDLED, X_OK) != 0) {
         fprintf(stderr, "e2e_test: skipped: no puddled at %s (build Puddle, or set -DPUDDLED=)\n", PUDDLED);
         return 77;
@@ -186,6 +235,72 @@ int main()
     CHECK(until([&] { return has_text(bob, a_id, "hi bob, from behind my levee"); }, 30000));
     CHECK(until([&] { return delivered(alice, b_id, "hi bob, from behind my levee"); }, 30000));
 
+    /* ---- Alice gets a second computer: the same identity, a whole Puddle of its own, behind the same Levee ---- */
+    Node two;
+    CHECK(two.link_to(root, alice, "127.0.0.1:" + std::to_string(lv.port)));
+    CHECK(two.up());
+    CHECK(has_text(two, b_id, "hi alice") && has_text(two, b_id, "hi bob, from behind my levee")); /* copied when it was linked */
+    CHECK(until([&] { return two.json("GET", "/api/v1/levee")["attached"].asBool(); }, 20000));
+    /* what a friend sends reaches one of them, and the other copies it */
+    CHECK(bob.call("POST", "/api/v1/conversations/" + a_id + "/messages/send", "{\"body\":\"for both computers\"}").status < 300);
+    CHECK(until([&] { return has_text(alice, b_id, "for both computers") && has_text(two, b_id, "for both computers"); }, 40000));
+    /* the first one off: the second carries on by itself, and the first catches up later */
+    alice.down();
+    CHECK(bob.call("POST", "/api/v1/conversations/" + a_id + "/messages/send", "{\"body\":\"is the other one on?\"}").status < 300);
+    CHECK(until([&] { return has_text(two, b_id, "is the other one on?"); }, 60000));
+    CHECK(two.call("POST", "/api/v1/conversations/" + b_id + "/messages/send", "{\"body\":\"yes, from the second\"}").status < 300);
+    CHECK(until([&] { return has_text(bob, a_id, "yes, from the second"); }, 30000));
+    CHECK(alice.up());
+    CHECK(until([&] { return has_text(alice, b_id, "is the other one on?") && has_text(alice, b_id, "yes, from the second"); }, 60000));
+    two.down();
+
+    /* ---- a third, with nothing on it: it asks with a pairing link, and she allows it on the first ---- */
+    {
+        Json::Value made = alice.json("POST", "/api/v1/devices/pair", "{}");
+        std::string dir = root + "/three", conf = dir + "/puddle.yaml", out;
+        mkdir(dir.c_str(), 0700);
+        std::ofstream(dir + "/profiles.yaml") << "profiles:\n  - id: main\n    display_name: alice\n";
+        std::ofstream(conf) << "address: 127.0.0.1\nport: " << free_port() << "\ndata_dir: " << dir << "/data\nprofiles: " << dir << "/profiles.yaml\n";
+        CHECK(!made["link"].asString().empty());
+        std::thread joining([&] { out = run_out(std::string(PUDDLED) + " -c " + conf + " --link-device '" + made["link"].asString() + "' < /dev/null 2>&1"); });
+        std::string id;
+        CHECK(until([&] {
+            Json::Value list = alice.json("GET", "/api/v1/devices");
+            for (const Json::Value &d : list["devices"])
+                if (d["state"].asString() == "pending")
+                    id = d["id"].asString();
+            return !id.empty();
+        }, 20000));
+        CHECK(alice.call("POST", "/api/v1/devices/" + id + "/accept", "{\"own\":true}").status == 200);
+        joining.join();
+        if (out.find("Linked.") == std::string::npos)
+            fprintf(stderr, "puddled --link-device with a link: %s\n", out.c_str());
+        CHECK(out.find("Linked.") != std::string::npos);
+        CHECK(alice.json("GET", "/api/v1/devices")["devices"].empty()); /* given the identity, and off the list */
+    }
+
+    /* ---- and as the app does it: told where to copy from, it links once it is running ---- */
+    {
+        Node four;
+        four.name = "four";
+        four.dir = root + "/four";
+        four.conf = four.dir + "/puddle.yaml";
+        four.port = free_port();
+        mkdir(four.dir.c_str(), 0700);
+        mkdir((four.dir + "/data").c_str(), 0700);
+        std::filesystem::copy(alice.dir + "/data/identity", four.dir + "/data/identity", std::filesystem::copy_options::recursive);
+        std::error_code none;
+        std::filesystem::copy(alice.dir + "/data/schema.json", four.dir + "/data/schema.json", none);
+        std::ofstream(four.dir + "/profiles.yaml") << "profiles:\n  - id: main\n    display_name: alice\n";
+        std::ofstream(four.conf) << "address: 127.0.0.1\nport: " << four.port << "\ndata_dir: " << four.dir << "/data\nprofiles: " << four.dir
+                                 << "/profiles.yaml\n";
+        std::ofstream(four.dir + "/data/identity/link-from") << "127.0.0.1:" << lv.port;
+        CHECK(four.up());
+        CHECK(until([&] { return has_text(four, b_id, "hi alice") && four.json("GET", "/api/v1/levee")["attached"].asBool(); }, 40000));
+        CHECK(until([&] { return access((four.dir + "/data/identity/link-from").c_str(), F_OK) != 0; }, 10000));
+        four.down();
+    }
+
     /* ---- a call: Alice's media goes through her Levee's relay, Bob's straight to it ---- */
     Reply started = alice.call("POST", "/api/v1/calls/start", "{\"user\":\"" + b_id + "\"}");
     Json::Value call;
@@ -212,11 +327,27 @@ int main()
 
     /* ---- Alice is away: the Levee takes what Bob sends, and Bob counts it delivered ---- */
     /* Bob knows which Levee answers for her (it came with her answer to his request) */
-    CHECK(run_out("grep -rl levee_id " + bob.dir + "/data/state/streams").find(a_id) != std::string::npos);
+    CHECK(run_out("grep -h levee_id " + bob.dir + "/data/account/*.jsonl").find(a_id) != std::string::npos);
     alice.down();
     CHECK(bob.call("POST", "/api/v1/conversations/" + a_id + "/messages/send", "{\"body\":\"while you were out\"}").status < 300);
     CHECK(until([&] { return delivered(bob, a_id, "while you were out"); }, 40000));
     CHECK(lv.ctl("status").find("waiting for the Puddle: 0 ") == std::string::npos);
+    /* ---- blind: a message and a stranger's first friend request wait there, and none of it can be read ---- */
+    const std::string secret = "zq-marker-a-message-kept-while-away", note = "zq-marker-a-first-friend-request";
+    CHECK(bob.call("POST", "/api/v1/conversations/" + a_id + "/messages/send", "{\"body\":\"" + secret + "\"}").status < 300);
+    CHECK(until([&] { return delivered(bob, a_id, secret); }, 40000));
+    Node carol;
+    CHECK(carol.make(root, "carol"));
+    Json::Value ask;
+    ask["target"] = a_link;
+    ask["message"] = note;
+    CHECK(carol.call("POST", "/api/v1/streams/request", levee::to_json(ask)).status == 201);
+    CHECK(until([&] { return lv.ctl("status").find("waiting for the Puddle: 3 ") != std::string::npos; }, 30000));
+    CHECK(levee_holds(lv, b_id, true)); /* the check does look: who sent what is no secret from it */
+    CHECK(!levee_holds(lv, secret));
+    CHECK(!levee_holds(lv, note));
+    CHECK(!levee_holds(lv, "while you were out"));
+    carol.down();
     /* ---- she comes back, and it is handed over ---- */
     CHECK(alice.up());
     CHECK(until([&] { return has_text(alice, b_id, "while you were out"); }, 40000));
@@ -235,6 +366,9 @@ int main()
     CHECK(alice.call("POST", "/api/v1/conversations/" + b_id + "/messages/send", levee::to_json(msg)).status < 300);
     CHECK(until([&] { return has_text(bob, a_id, "a file for you"); }, 30000));
     CHECK(until([&] { return lv.ctl("status").find("files waiting for friends: 1") != std::string::npos; }, 30000));
+    CHECK(!levee_holds(lv, "pattern.bin"));
+    CHECK(!levee_holds(lv, bytes.substr(1000, 48)));
+    CHECK(!levee_holds(lv, bytes.substr((1 << 20) + 77, 48)));
     std::string message_id;
     {
         Json::Value page = bob.json("GET", "/api/v1/conversations/" + a_id + "/messages?limit=50");

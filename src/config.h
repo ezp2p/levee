@@ -29,6 +29,8 @@ struct Config {
     unsigned port = 8443;    /* TCP: HTTPS, everything but calls */
     std::string address;     /* host[:port] others reach the Puddle at, through a reverse proxy or not: required */
     std::string data_dir;
+    std::string join_token;       /* the first join link's token, supplied by the operator ("" = one is made) */
+    double join_expiry_hours = 24; /* a join link made after the first Puddle joined is good for this long */
     std::string unlock_secret_file; /* a file holding the secret levee.key is wrapped for (store.h); "" for none */
     unsigned threads = 2;
     uint64_t spool_max_bytes = 1ull << 30;  /* what waits for the Puddle while it is away */

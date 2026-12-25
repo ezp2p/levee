@@ -11,6 +11,12 @@ address: levee.example.org:443
 # The Levee's key, its certificate (self-signed unless you put your own) and what it keeps.
 data_dir: /var/lib/levee
 
+# Joining. Until a Puddle has joined for the first time, leveed prints a join link when it starts and keeps it in
+# <data_dir>/join-link; it is good once and doesn't expire. Set join_token to choose its token yourself (26 characters of
+# a-z and 2-7). Links made later with `leveectl join` expire.
+# join_token:
+# join_expiry_hours: 24
+
 # levee.key can be kept wrapped, so a copy of the data folder alone is not the Levee (leveectl key wrap). Then leveed needs
 # what unlocks it: a file holding a container secret (or LEVEE_UNLOCK_SECRET_FILE, or LEVEE_UNLOCK_SECRET), or a passphrase
 # typed when leveed starts in a terminal.

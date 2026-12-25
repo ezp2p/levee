@@ -51,7 +51,7 @@ bool load_config(const std::string &path, Config &c, std::string &err)
         err = path + ": not a map of settings";
         return false;
     }
-    if (!check_keys(root, {"listen", "port", "address", "data_dir", "unlock_secret_file", "threads", "spool", "files", "turn", "trusted_proxies"}, "", err))
+    if (!check_keys(root, {"listen", "port", "address", "data_dir", "unlock_secret_file", "join_token", "join_expiry_hours", "threads", "spool", "files", "turn", "trusted_proxies"}, "", err))
         return false;
     try {
         if (root["listen"])
@@ -62,6 +62,21 @@ bool load_config(const std::string &path, Config &c, std::string &err)
             c.address = root["address"].as<std::string>();
         if (root["data_dir"])
             c.data_dir = root["data_dir"].as<std::string>();
+        if (root["join_token"]) {
+            c.join_token = root["join_token"].as<std::string>();
+            if (!c.join_token.empty() &&
+                (c.join_token.size() != 26 || c.join_token.find_first_not_of("abcdefghijklmnopqrstuvwxyz234567") != std::string::npos)) {
+                err = "join_token: 26 characters of a-z and 2-7 (for example: head -c 16 /dev/urandom | base32 | tr A-Z a-z | tr -d =)";
+                return false;
+            }
+        }
+        if (root["join_expiry_hours"]) {
+            c.join_expiry_hours = root["join_expiry_hours"].as<double>();
+            if (!(c.join_expiry_hours > 0 && c.join_expiry_hours <= 24 * 365)) {
+                err = "join_expiry_hours: out of range";
+                return false;
+            }
+        }
         if (root["unlock_secret_file"])
             c.unlock_secret_file = root["unlock_secret_file"].as<std::string>();
         if (root["threads"] && !unsigned_of(root["threads"], "threads", 64, c.threads, err))

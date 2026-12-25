@@ -154,20 +154,18 @@ int main(int argc, char **argv)
         return 0;
     }
     /* join */
-    if (!j.puddle.empty() && !replace) {
-        fprintf(stderr, "leveectl: the Puddle %s is joined; `join --replace` makes a link another may join with, which replaces it\n",
-                j.puddle.c_str());
+    if (!open_join_token(j, cfg.join_token, cfg.join_expiry_hours, wall_ms(), replace, err)) {
+        fprintf(stderr, "leveectl: %s\n", err.c_str());
         return 1;
     }
-    j.token = random_token();
-    j.replace = replace;
-    if (j.token.empty() || !store.save_join()) {
+    if (!store.save_join()) {
         fprintf(stderr, "leveectl: could not save the join link\n");
         return 1;
     }
-    std::string addr = cfg.address;
-    printf("levee://%s?id=%s&k=%s&token=%s\n", addr.c_str(), key.id.c_str(), base32(key.seal_pk, 32).c_str(), j.token.c_str());
+    printf("%s\n", join_link(cfg.data_dir, cfg.address, key, j.token).c_str());
     fflush(stdout);
+    if (j.expires)
+        fprintf(stderr, "It expires in %g hours.\n", cfg.join_expiry_hours);
     fprintf(stderr, "Give this to the Puddle (Settings, Levee). It is good once.\n");
     return 0;
 }
