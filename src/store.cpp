@@ -530,7 +530,8 @@ bool Store::peer_levee(const std::string &levee_id, unsigned char key[32]) const
 bool Store::set_peers(const std::string &json, std::string &err)
 {
     Json::Value j;
-    if (!parse_object(json, j) || !j["peers"].isArray() || (j.isMember("devices") && !j["devices"].isArray())) {
+    if (!parse_object(json, j) || !j["peers"].isArray() || (j.isMember("devices") && !j["devices"].isArray()) ||
+        (j.isMember("pool") && !j["pool"].isArray())) {
         err = "not {peers: [...], devices: [...]}";
         return false;
     }
@@ -579,6 +580,20 @@ bool Store::set_peers(const std::string &json, std::string &err)
             continue;
         keys[id] = k;
     }
+    std::map<std::string, std::array<unsigned char, 32>> pool;
+    for (const Json::Value &p : j["pool"]) {
+        if (!p.isObject() || !p["id"].isString() || !p["chain"].isString())
+            continue;
+        std::string id = p["id"].asString(), chain = p["chain"].asString();
+        pp_chain_head h;
+        char why[200];
+        if (pp_chain_verify(chain.data(), chain.size(), id.c_str(), &h, why, sizeof why) != 0)
+            continue;
+        std::array<unsigned char, 32> k;
+        memcpy(k.data(), h.sign_pub, 32);
+        pool[id] = k;
+    }
+    pool_keys_ = std::move(pool);
     peer_keys_ = std::move(keys);
     peer_info_ = std::move(info);
     if (!write_file(dir_ + "/peers.json", json, true)) {
@@ -592,6 +607,7 @@ void Store::clear_peers()
 {
     peer_keys_.clear();
     peer_info_.clear();
+    pool_keys_.clear();
     std::error_code ec;
     fs::remove(dir_ + "/peers.json", ec);
 }

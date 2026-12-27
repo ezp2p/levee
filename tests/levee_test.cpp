@@ -171,6 +171,9 @@ int main()
     peers["peers"][0]["levee"]["id"] = their_id;
     peers["peers"][0]["levee"]["key"] = base64(their_pub, 32);
     peers["devices"] = Json::arrayValue;
+    /* someone in a Pool the Puddle seeds, no friend of its: nothing but /pool/v1/ is theirs (e2e_test uses those) */
+    peers["pool"][0]["id"] = other.id;
+    peers["pool"][0]["chain"] = other.chain;
     CHECK(puddle_call(lv.port, puddle, levee_id, seal_pk, "POST", "/levee/v1/peers", levee::to_json(peers)).r.status == 204);
     CHECK(puddle_call(lv.port, other, levee_id, seal_pk, "POST", "/levee/v1/peers", levee::to_json(peers)).r.status == 404);
 
@@ -184,6 +187,7 @@ int main()
                             sha256_hex(events).c_str()) == PP_RECEIPT_OK);
     CHECK(https(lv.port, "POST", target, events, { "X-Puddle-Signature: " + sig }).status == 404); /* the same request again */
     CHECK(friend_post(stranger, "/stream/v1/events", events).status == 404);
+    CHECK(friend_post(other, "/stream/v1/events", events).status == 404);
     Reply get = https(lv.port, "GET", "/stream/v1/media?x=1", "",
                       { "X-Puddle-Signature: " + friend_.signature("GET", "/stream/v1/media?x=1", "", puddle.id) });
     CHECK(get.status == 404);

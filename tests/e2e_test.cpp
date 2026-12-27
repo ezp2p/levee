@@ -235,6 +235,37 @@ int main()
     CHECK(until([&] { return has_text(bob, a_id, "hi bob, from behind my levee"); }, 30000));
     CHECK(until([&] { return delivered(alice, b_id, "hi bob, from behind my levee"); }, 30000));
 
+    /* ---- Pools (skipped by a puddled from before them). Alice seeds one from behind her Levee: Carol, no friend of hers, joins
+     * and talks in it through the Levee. Then Carol's, which Alice is in without seeding: all of Alice's side goes out. ---- */
+    if (alice.call("GET", "/api/v1/pools").status == 200) {
+        Node carol;
+        CHECK(carol.make(root, "carol"));
+        auto talk = [&](Node &host, Node &guest, const std::string &name) {
+            Json::Value made = host.json("POST", "/api/v1/pools/create", "{\"name\":\"" + name + "\"}");
+            std::string pool = "/api/v1/pools/" + made["id"].asString();
+            CHECK(host.call("POST", pool + "/seed", "{\"on\":true}").status < 300);
+            Json::Value invited = host.json("POST", pool + "/invite", "{}");
+            Json::Value join;
+            join["link"] = invited["link"].asString();
+            CHECK(guest.call("POST", "/api/v1/pools/join", levee::to_json(join)).status < 300);
+            std::string channel = host.json("GET", pool)["channels"][0]["id"].asString();
+            std::string messages = pool + "/channels/" + channel;
+            auto sees = [&](Node &n, const std::string &t) {
+                Json::Value got = n.json("GET", messages + "/messages");
+                for (const Json::Value &m : got["messages"].isNull() ? got["items"] : got["messages"])
+                    if (m["body"].asString() == t)
+                        return true;
+                return false;
+            };
+            CHECK(until([&] { return host.call("POST", messages + "/send", "{\"body\":\"from the host\"}").status == 200; }, 30000));
+            CHECK(until([&] { return sees(guest, "from the host"); }, 60000));
+            CHECK(until([&] { return guest.call("POST", messages + "/send", "{\"body\":\"from the guest\"}").status == 200; }, 30000));
+            CHECK(until([&] { return sees(host, "from the guest"); }, 60000));
+        };
+        talk(alice, carol, "Seeded behind a Levee");
+        talk(carol, alice, "Joined from behind a Levee");
+    }
+
     /* ---- Alice gets a second computer: the same identity, a whole Puddle of its own, behind the same Levee ---- */
     Node two;
     CHECK(two.link_to(root, alice, "127.0.0.1:" + std::to_string(lv.port)));

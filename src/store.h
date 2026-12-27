@@ -147,11 +147,13 @@ public:
 
     /* who may reach the Puddle: user id or device id -> current signing key */
     const std::map<std::string, std::array<unsigned char, 32>> &peers() const { return peer_keys_; }
+    /* members of the Pools the Puddle seeds, who are not otherwise peers: let in for /pool/v1/ and nothing else */
+    const std::map<std::string, std::array<unsigned char, 32>> &pool_callers() const { return pool_keys_; }
     /* more about a user in the peers list; nullptr for none (or a phone) */
     const PeerInfo *peer(const std::string &id) const;
     /* the key of `levee_id` if a peer's address record names it: 1, or 0 */
     bool peer_levee(const std::string &levee_id, unsigned char key[32]) const;
-    /* Take a peers list as the Puddle sent it ({"peers": [{id, chain}], "devices": [{id, key}]}): false if malformed. A chain
+    /* Take a peers list as the Puddle sent it ({"peers": [{id, chain}], "devices": [{id, key}], "pool": [{id, chain}]}): false if malformed. A chain
      * that doesn't check is left out. */
     bool set_peers(const std::string &json, std::string &err);
     void clear_peers();
@@ -192,6 +194,7 @@ private:
     Join join_;
     std::map<std::string, std::array<unsigned char, 32>> peer_keys_;
     std::map<std::string, PeerInfo> peer_info_;
+    std::map<std::string, std::array<unsigned char, 32>> pool_keys_;
     uint64_t next_n_ = 1;
     uint64_t reserved_n_ = 0; /* numbers below this are reserved in the file next_n */
     struct Spooled {

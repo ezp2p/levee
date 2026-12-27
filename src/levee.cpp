@@ -104,9 +104,18 @@ static std::string method_of(const HttpRequestPtr &req)
 
 /* A request that proves itself with a key chain in its body (or a phone pairing): the Levee can't open the body, so it can't
  * check these, and lets them through rate-limited (spec/06, "Coming in"). */
+static bool pool_route(const std::string &path) { return path.compare(0, 9, "/pool/v1/") == 0; }
+
+/* /pool/v1/{pool}/join: someone joining a Pool by a link, who brings their key chain */
+static bool pool_join_route(const std::string &path)
+{
+    return pool_route(path) && path.size() > 14 && path.compare(path.size() - 5, 5, "/join") == 0 &&
+           path.find('/', 9) == path.size() - 5;
+}
+
 static bool first_contact_route(const std::string &method, const std::string &path)
 {
-    return method == "POST" && (path == "/stream/v1/access" || path == "/stream/v1/access/status" || path == "/stream/v1/access/result" ||
+    return method == "POST" && (pool_join_route(path) || path == "/stream/v1/access" || path == "/stream/v1/access/status" || path == "/stream/v1/access/result" ||
                                 path == "/stream/v1/identity" || path == "/device/v1/pair");
 }
 
@@ -282,10 +291,16 @@ void Levee::incoming(const HttpRequestPtr &req, Callback &&cb)
         /* checked as the Puddle would, up to the signature */
         auto known = store_.peers().find(sig.id);
         bool ok = false;
-        if (known != store_.peers().end()) {
+        const unsigned char *theirs = known != store_.peers().end() ? known->second.data() : nullptr;
+        if (!theirs && pool_route(path)) { /* of a Pool the Puddle seeds: that, and nothing else of the Puddle's */
+            auto member = store_.pool_callers().find(sig.id);
+            if (member != store_.pool_callers().end())
+                theirs = member->second.data();
+        }
+        if (theirs) {
             struct Look {
                 const unsigned char *pub;
-            } look = { known->second.data() };
+            } look = { theirs };
             auto lookup = [](void *u, const char *, const char *, unsigned char out[32]) -> int {
                 memcpy(out, ((Look *)u)->pub, 32);
                 return 1;
