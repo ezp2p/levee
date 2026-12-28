@@ -106,6 +106,27 @@ int main()
     s.remove_file(f);
     CHECK(!s.file(f));
 
+    /* a Pool's seed node is named by its key: let in only under the id that is that key's */
+    {
+        Store s2;
+        CHECK(s2.open(dir + "/nodes", err));
+        unsigned char seed[32], pub[32];
+        for (int i = 0; i < 32; i++)
+            seed[i] = (unsigned char)(50 + i);
+        pp_ed25519_public(seed, pub);
+        char id[PP_ID_LEN + 1], other[PP_ID_LEN + 1];
+        pp_key_id_b32("puddle-pool-node-v1\n", pub, id);
+        pp_key_id_b32("", pub, other);
+        Json::Value j;
+        j["peers"] = Json::arrayValue;
+        j["pool"][0]["id"] = id;
+        j["pool"][0]["key"] = base64(pub, 32);
+        j["pool"][1]["id"] = other;
+        j["pool"][1]["key"] = base64(pub, 32);
+        CHECK(s2.set_peers(to_json(j), err));
+        CHECK(s2.pool_callers().size() == 1 && s2.pool_callers().count(id) == 1);
+    }
+
     std::filesystem::remove_all(dir);
     return finish("store_test");
 }
