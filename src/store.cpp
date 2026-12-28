@@ -582,9 +582,22 @@ bool Store::set_peers(const std::string &json, std::string &err)
     }
     std::map<std::string, std::array<unsigned char, 32>> pool;
     for (const Json::Value &p : j["pool"]) {
-        if (!p.isObject() || !p["id"].isString() || !p["chain"].isString())
+        if (!p.isObject() || !p["id"].isString())
             continue;
-        std::string id = p["id"].asString(), chain = p["chain"].asString();
+        std::string id = p["id"].asString();
+        if (p["key"].isString()) { /* a pool node (a Lagoon): no chain, its id is its key's */
+            std::array<unsigned char, 32> k;
+            char want[PP_ID_LEN + 1];
+            if (!unbase64(p["key"].asString(), k.data(), 32))
+                continue;
+            pp_key_id_b32("puddle-pool-node-v1\n", k.data(), want);
+            if (id == want)
+                pool[id] = k;
+            continue;
+        }
+        if (!p["chain"].isString())
+            continue;
+        std::string chain = p["chain"].asString();
         pp_chain_head h;
         char why[200];
         if (pp_chain_verify(chain.data(), chain.size(), id.c_str(), &h, why, sizeof why) != 0)
