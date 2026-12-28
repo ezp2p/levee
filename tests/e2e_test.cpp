@@ -267,11 +267,42 @@ int main()
     }
 
     /* ---- Alice gets a second computer: the same identity, a whole Puddle of its own, behind the same Levee ---- */
+    /* what she keeps besides chats, from before: a profile, a Pool nobody else seeds, and, when POND_LINK holds an invite to a
+     * running Pond, that Pond */
+    CHECK(alice.call("POST", "/api/v1/profiles/create", "{\"id\":\"work\",\"display_name\":\"Alice at work\"}").status == 201);
+    std::string pool = alice.json("POST", "/api/v1/pools/create", "{\"name\":\"Ours\"}")["id"].asString();
+    CHECK(!pool.empty());
+    std::string channel = alice.json("GET", "/api/v1/pools/" + pool)["channels"][0]["id"].asString();
+    std::string pool_messages = "/api/v1/pools/" + pool + "/channels/" + channel;
+    CHECK(alice.call("POST", pool_messages + "/send", "{\"body\":\"in our pool\"}").status == 200);
+    const char *pond_link = getenv("POND_LINK");
+    std::string pond;
+    if (pond_link) {
+        Reply joined = alice.call("POST", "/api/v1/ponds/join", std::string("{\"link\":\"") + pond_link + "\",\"profile\":\"main\"}");
+        Json::Value j;
+        CHECK(joined.status == 201 && parse_object(joined.body, j));
+        pond = j["id"].asString();
+    }
     Node two;
     CHECK(two.link_to(root, alice, "127.0.0.1:" + std::to_string(lv.port)));
     CHECK(two.up());
     CHECK(has_text(two, b_id, "hi alice") && has_text(two, b_id, "hi bob, from behind my levee")); /* copied when it was linked */
     CHECK(until([&] { return two.json("GET", "/api/v1/levee")["attached"].asBool(); }, 20000));
+    CHECK(until([&] { return two.json("GET", "/api/v1/profiles/work")["display_name"].asString() == "Alice at work"; }, 40000));
+    CHECK(until([&] { return two.call("GET", pool_messages + "/messages").body.find("in our pool") != std::string::npos; }, 40000));
+    if (pond_link) {
+        CHECK(until([&] { return two.call("GET", "/api/v1/ponds/" + pond).status == 200; }, 20000));
+        CHECK(until([&] { return two.call("GET", "/api/v1/ponds").body.find("\"connected\"") != std::string::npos; }, 20000));
+        fprintf(stderr, "second device's Ponds: %s\n", two.call("GET", "/api/v1/ponds").body.substr(0, 200).c_str());
+    }
+    /* and what it does reaches the first */
+    CHECK(two.call("POST", pool_messages + "/send", "{\"body\":\"pool, from the second\"}").status == 200);
+    CHECK(until([&] { return alice.call("GET", pool_messages + "/messages").body.find("pool, from the second") != std::string::npos; }, 40000));
+    if (pond_link) { /* leaving on one leaves on the other */
+        CHECK(two.call("POST", "/api/v1/ponds/" + pond + "/leave", "{}").status == 204);
+        CHECK(until([&] { return alice.call("GET", "/api/v1/ponds/" + pond).status == 404; }, 40000));
+        CHECK(two.call("GET", "/api/v1/ponds/" + pond).status == 404);
+    }
     /* what a friend sends reaches one of them, and the other copies it */
     CHECK(bob.call("POST", "/api/v1/conversations/" + a_id + "/messages/send", "{\"body\":\"for both computers\"}").status < 300);
     CHECK(until([&] { return has_text(alice, b_id, "for both computers") && has_text(two, b_id, "for both computers"); }, 40000));
