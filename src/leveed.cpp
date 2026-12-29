@@ -1,6 +1,7 @@
 /* leveed: the Levee service. Serves the protocol's spec/06 over HTTPS on one port, and the relay for calls on UDP, until it is
  * asked to stop (Ctrl-C or SIGTERM). Usage: leveed [-c levee.yaml] */
 
+#include "qr.h"
 #include "config.h"
 #include "util.h"
 #include "levee.h"
@@ -67,8 +68,9 @@ int main(int argc, char **argv)
             fprintf(stderr, "leveed: could not make the join link %s\n", err.c_str());
             return 1;
         }
-        printf("No Puddle has joined yet. Give yours this link (good once):\n%s\n",
-               join_link(cfg.data_dir, cfg.address, key, store.join().token).c_str());
+        const std::string link = join_link(cfg.data_dir, cfg.address, key, store.join().token);
+        printf("No Puddle has joined yet. Give yours this link (good once):\n%s\n", link.c_str());
+        print_qr(stdout, link);
     }
 
     Levee lv(cfg, key, store, app().getLoop());

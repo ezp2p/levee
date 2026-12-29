@@ -68,6 +68,7 @@ add_subdirectory(third_party/protocol/lib EXCLUDE_FROM_ALL)
 add_library(levee_lib STATIC
   src/config.cpp
   src/levee.cpp
+  src/qr.cpp
   src/store.cpp
   src/tls.cpp
   src/turn.cpp
@@ -75,6 +76,15 @@ add_library(levee_lib STATIC
 target_include_directories(levee_lib PUBLIC src)
 target_link_libraries(levee_lib PUBLIC drogon yaml-cpp::yaml-cpp puddle_proto OpenSSL::Crypto)
 target_compile_options(levee_lib PRIVATE -Wall -Wextra)
+
+# join and invite links are printed as QR codes too, where libqrencode is found
+find_library(QRENCODE_LIBRARY qrencode)
+find_path(QRENCODE_INCLUDE qrencode.h)
+if(QRENCODE_LIBRARY AND QRENCODE_INCLUDE)
+  target_compile_definitions(levee_lib PRIVATE HAVE_QRENCODE)
+  target_include_directories(levee_lib PRIVATE ${QRENCODE_INCLUDE})
+  target_link_libraries(levee_lib PRIVATE ${QRENCODE_LIBRARY})
+endif()
 
 add_executable(leveed src/leveed.cpp)
 target_link_libraries(leveed PRIVATE levee_lib)

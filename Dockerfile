@@ -8,7 +8,7 @@
 FROM debian:trixie-slim AS build
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential cmake git ca-certificates \
-      libssl-dev libjsoncpp-dev libyaml-cpp-dev uuid-dev zlib1g-dev \
+      libssl-dev libjsoncpp-dev libyaml-cpp-dev uuid-dev zlib1g-dev libqrencode-dev \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY CMakeLists.txt ./
@@ -23,7 +23,7 @@ RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
 
 FROM debian:trixie-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends libssl3t64 libjsoncpp26 libyaml-cpp0.8 libuuid1 zlib1g \
+ && apt-get install -y --no-install-recommends libssl3t64 libjsoncpp26 libyaml-cpp0.8 libuuid1 zlib1g libqrencode4 \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin levee \
  && mkdir /data && chown levee:levee /data && chmod 700 /data
