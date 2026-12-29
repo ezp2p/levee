@@ -28,7 +28,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build libssl-dev libjsoncpp-dev libyaml-cpp-dev uuid-dev zlib1g-dev
+          sudo apt-get install -y --no-install-recommends cmake ninja-build libssl-dev libjsoncpp-dev libyaml-cpp-dev uuid-dev zlib1g-dev libqrencode-dev
 
       - name: Build
         run: |

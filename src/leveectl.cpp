@@ -7,6 +7,7 @@
  *   leveectl [-c levee.yaml] key wrap [--secret-file F] [--passphrase]   keep levee.key wrapped (store.h)
  *   leveectl [-c levee.yaml] key unwrap        keep it as a plain hex line again */
 
+#include "qr.h"
 #include "config.h"
 #include "store.h"
 #include "tls.h"
@@ -162,8 +163,10 @@ int main(int argc, char **argv)
         fprintf(stderr, "leveectl: could not save the join link\n");
         return 1;
     }
-    printf("%s\n", join_link(cfg.data_dir, cfg.address, key, j.token).c_str());
+    const std::string link = join_link(cfg.data_dir, cfg.address, key, j.token);
+    printf("%s\n", link.c_str());
     fflush(stdout);
+    if (isatty(1)) print_qr(stdout, link); /* a script reading the link gets only the link */
     if (j.expires)
         fprintf(stderr, "It expires in %g hours.\n", cfg.join_expiry_hours);
     fprintf(stderr, "Give this to the Puddle (Settings, Levee). It is good once.\n");
